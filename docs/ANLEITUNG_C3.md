@@ -1023,7 +1023,7 @@ pip install -r requirements.txt
 
 Ein MQTT-Client im Backend abonniert `pager/+/ack` und `pager/+/status` und aktualisiert die Datenbank.
 
-> Der Code liegt in [`server/web/`](../server/web/), Beschreibung im [Wiki: Website](wiki/Website.md). Vor dem ersten Start einen festen `SECRET_KEY` (mind. 32 Zeichen) in die Umgebungsdatei schreiben, sonst startet die Website nicht.
+> Der Code liegt in [`server/web/`](../server/web/), Beschreibung im [Wiki: Website](wiki/Website.md). Vor dem ersten Start einen festen `SECRET_KEY` (mind. 32 Zeichen) in die Umgebungsdatei schreiben. Ohne Schlüssel startet die Website mit einem zufälligen, dann ist man nach jedem Neustart abgemeldet; ein Beispielwert wie `bitte-aendern` oder ein zu kurzer Schlüssel verhindert den Start.
 
 ### Schritt 3.12 – Nginx und HTTPS
 
@@ -1044,7 +1044,8 @@ server {
     location / {
         proxy_pass http://127.0.0.1:5000;
         proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # Überschreiben, nicht anhängen: die Website sperrt nach Fehlversuchen je Adresse
+        proxy_set_header X-Forwarded-For $remote_addr;
     }
 }
 ```

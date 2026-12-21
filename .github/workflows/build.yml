@@ -62,10 +62,13 @@ jobs:
         with:
           python-version: "3.12"
       - name: Abhängigkeiten
-        run: pip install -r server/web/requirements.txt -r tools/simulator/requirements.txt pytest
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q mosquitto
+          sudo systemctl stop mosquitto || true   # die Tests starten eigene Broker
+          pip install -r server/web/requirements.txt -r tools/simulator/requirements.txt pytest
       - name: Tests
         run: |
-          python -m pytest -q server/web/tests
+          PAGER_MOSQUITTO_PFLICHT=1 timeout 600 python -m pytest -q server/web/tests
           (cd tools/simulator && python -m pytest -q)
           (cd tools/rechner && python -m pytest -q)
 

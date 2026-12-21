@@ -4,6 +4,8 @@ import json
 import re
 import sys
 import threading
+import time
+import types
 from pathlib import Path
 
 import pytest
@@ -20,7 +22,8 @@ def umgebung(tmp_path):
     db = str(tmp_path / "t.db")
     mqtt = FakeMqtt()
     app = pager_app.create_app({"DB": db, "TESTING": True, "SECRET_KEY": "x"}, mqtt=mqtt)
-    pager_app.benutzer_anlegen(db, "anna", "geheimes-passwort", admin=True)
+    pager_app.benutzer_anlegen(db, "anna", "geheimes-passwort")   # erster Benutzer; ohne admin=, damit
+    # die Tests zu A1–A4 auch gegen den alten Code (291b687) am eigentlichen Fehler scheitern
     return app, mqtt, db
 
 
@@ -30,6 +33,18 @@ def zeile(db, msg_id):
 
 
 # --------------------------------------------------------------------------- A1 Puffergröße
+def firmware_puffer() -> int:
+    """Puffergröße aus main.cpp: setBufferSize(Zahl) oder setBufferSize(MQTT_PUFFER) mit #define.
+    Ohne setBufferSize gilt der Standard von PubSubClient (256 Byte)."""
+    quelle = FIRMWARE.read_text()
+    m = re.search(r"setBufferSize\((\w+)\)", quelle)
+    if not m:
+        return 256
+    if m.group(1).isdigit():
+        return int(m.group(1))
+    return int(re.search(rf"#define\s+{m.group(1)}\s+(\d+)", quelle).group(1))
+
+
 def test_a1_groesste_meldung_passt_in_den_firmware_puffer(umgebung):
     """Größte erlaubte Einsatzmeldung: 160 Zeichen, nur Zeichen, die in UTF-8 bzw. JSON
     2 Byte brauchen (Umlaute, Anführungszeichen), alle Felder belegt."""
@@ -45,8 +60,7 @@ def test_a1_groesste_meldung_passt_in_den_firmware_puffer(umgebung):
     roh = json.dumps(nutzlast, ensure_ascii=False).encode()
     # MQTT-PUBLISH: Festkopf (1) + Restlänge (bis 2) + Themenlänge (2) + Thema + Paket-ID (2) + Nutzlast
     paket = 1 + 2 + 2 + len(topic.encode()) + 2 + len(roh)
-    puffer = int(re.search(r"#define MQTT_PUFFER\s+(\d+)", FIRMWARE.read_text()).group(1))
-    assert "setBufferSize(MQTT_PUFFER)" in FIRMWARE.read_text()
+    puffer = firmware_puffer()
     assert paket <= puffer, f"Paket {paket} Byte > Puffer {puffer} Byte"
     assert paket * 1.5 <= puffer  # Reserve für längere Geräte-IDs und künftige Felder
 
@@ -83,12 +97,25 @@ def test_a2_warteschlange_und_spaetere_bestaetigung(umgebung):
     assert zeile(db, msg_id)["zustand"] == "gesendet"
 
 
+def test_a2_ohne_puback_nicht_gesendet_melden(umgebung):
+    """Nachprüfung: übergeben, aber vom Broker (noch) nicht bestätigt, ist nicht „Gesendet“."""
+    app, mqtt, db = umgebung
+    mqtt.antwort = "unterwegs"
+    c = app.test_client()
+    anmelden(c)
+    r = c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "x",
+                                "csrf": csrf(c, "/")}, follow_redirects=True)
+    html = r.get_data(as_text=True)
+    assert "warte auf Bestätigung" in html and "Gesendet an" not in html
+    assert zeile(db, mqtt.gesendet[0][1]["msg_id"])["zustand"] == "wartet"
+
+
 def test_a2_gespeichert_vor_dem_senden(umgebung):
     """Die Meldung steht schon in der Datenbank, wenn publish aufgerufen wird."""
     app, mqtt, db = umgebung
     gesehen = {}
 
-    def publish(topic, payload, qos=1, msg_id=None):
+    def publish(topic, payload, qos=1, msg_id=None, warten_s=1.0):
         gesehen["zeile"] = zeile(db, msg_id)
         return "unterwegs"
     mqtt.publish = publish
@@ -101,12 +128,11 @@ def test_a2_gespeichert_vor_dem_senden(umgebung):
 # --------------------------------------------------------------------------- A3 parallele IDs
 def test_a3_parallel_eindeutige_ids_ohne_fehler(umgebung):
     app, mqtt, _ = umgebung
-    lock = threading.Lock()
     alt = mqtt.publish
 
     def publish(*a, **kw):
-        with lock:
-            return alt(*a, **kw)
+        time.sleep(0.05)       # Senden dauert: altes Muster COUNT → publish → INSERT kollidiert dann sicher
+        return alt(*a, **kw)
     mqtt.publish = publish
 
     def senden(i):
@@ -123,13 +149,17 @@ def test_a3_parallel_eindeutige_ids_ohne_fehler(umgebung):
 
 def test_a3_luecke_in_der_nummerierung(umgebung):
     """Nach dem Löschen einer Zeile darf keine ID doppelt vergeben werden (COUNT wäre falsch)."""
-    _, _, db = umgebung
-    a, _ = pager_app.meldung_anlegen(db, "p01", "normal", "a", "anna")
-    b, _ = pager_app.meldung_anlegen(db, "p01", "normal", "b", "anna")
+    app, mqtt, db = umgebung
+    c = app.test_client()
+    anmelden(c)
+    for text in ("a", "b"):
+        c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": text, "csrf": csrf(c, "/")})
+    a, b = (n["msg_id"] for _, n, _ in mqtt.gesendet)
     with pager_app.db_verbinden(db) as con:
         con.execute("DELETE FROM nachrichten WHERE msg_id = ?", (a,))
-    c, _ = pager_app.meldung_anlegen(db, "p01", "normal", "c", "anna")
-    assert c != b
+    r = c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "c", "csrf": csrf(c, "/")})
+    assert r.status_code == 302
+    assert mqtt.gesendet[-1][1]["msg_id"] not in (a, b)
 
 
 # --------------------------------------------------------------------------- A4 retained Status
@@ -138,11 +168,15 @@ def test_a4_gespeicherter_status_macht_nicht_online(umgebung):
     alt = "2026-12-01T10:00:00+01:00"
     with pager_app.db_verbinden(db) as con:
         con.execute("UPDATE geraete SET zuletzt = ? WHERE id = 'p01'", (alt,))
-    pager_app.verarbeite_eingang(db, "pager/p01/status", b'{"battery_pct":40}', retained=True)
+    # über den echten Empfangsweg der Brücke (ohne Verbindung), wie ihn paho aufruft
+    bruecke = pager_app.MqttBruecke(db)
+    nachricht = types.SimpleNamespace(topic="pager/p01/status", payload=b'{"battery_pct":40}', retain=1)
+    bruecke._on_message(None, None, nachricht)
     with pager_app.db_verbinden(db) as con:
         z = con.execute("SELECT * FROM geraete WHERE id = 'p01'").fetchone()
     assert z["zuletzt"] == alt and json.loads(z["status_json"])["battery_pct"] == 40
-    pager_app.verarbeite_eingang(db, "pager/p01/status", b'{"battery_pct":41}', retained=False)
+    nachricht = types.SimpleNamespace(topic="pager/p01/status", payload=b'{"battery_pct":41}', retain=0)
+    bruecke._on_message(None, None, nachricht)
     with pager_app.db_verbinden(db) as con:
         assert con.execute("SELECT zuletzt FROM geraete WHERE id='p01'").fetchone()[0] != alt
 

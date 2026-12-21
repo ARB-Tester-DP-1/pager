@@ -26,8 +26,10 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | Zustand im Verlauf | Bedeutung |
 |---|---|
 | nicht gesendet | Broker war nicht erreichbar, die Meldung wurde nicht abgeschickt und wird auch nicht nachgesendet |
-| wartet | an den MQTT-Client übergeben, der Broker hat noch nicht bestätigt (z. B. Verbindung brach genau beim Senden ab; wird automatisch nachgesendet) |
+| wartet | an den MQTT-Client übergeben, der Broker hat noch nicht bestätigt (z. B. Verbindung brach genau beim Senden ab). Solange die Website läuft, sendet der MQTT-Client nach dem Neuverbinden selbst nach. Seine Warteschlange liegt aber nur im Speicher: Nach einem Neustart der Website werden „wartet“-Meldungen, die jünger als 10 min sind, mit derselben `msg_id` erneut gesendet (der Pager erkennt Doppelte), ältere werden „nicht gesendet“. |
 | offen | der Broker hat die Meldung angenommen (PUBACK), der Pager hat noch nicht quittiert |
+
+Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“.
 | quittiert | Quittung vom Pager ist da, mit Zeit und Weg |
 
 **Status vom Broker gespeichert (retain):** Beim Verbinden liefert der Broker den zuletzt gespeicherten Status jedes Pagers. Die Werte (Akku usw.) werden übernommen, „zuletzt gesehen“ ändert sich dadurch aber nicht. Sonst stünde ein seit Wochen stiller Pager nach jedem Neustart der Website eine Stunde lang auf „online“.
@@ -69,6 +71,7 @@ flowchart LR
 | `SECRET_KEY` | zufällig bei jedem Start | Schlüssel für Sitzungs-Cookies, **fest setzen** (mind. 32 Zeichen, z. B. `python -c "import secrets; print(secrets.token_hex(32))"`), sonst ist man nach jedem Neustart abgemeldet. Der Beispielwert `bitte-aendern` und zu kurze Werte werden beim Start **abgelehnt**, weil man damit Anmelde-Cookies fälschen könnte. |
 | `PAGER_GERAETE` | `p01` | Geräte, kommagetrennt |
 | `PAGER_DB` | `server/web/pager.db` | Pfad der Datenbank |
+| `TRUSTED_PROXY` | `127.0.0.1` | Adresse von Nginx; nur von dort wird `X-Forwarded-For` übernommen (nur bei `app.py serve`) |
 | `MQTT_HOST`, `MQTT_PORT` | `127.0.0.1`, `1883` | Broker |
 | `MQTT_USER`, `MQTT_PASSWORD` | – | Zugang (ab Phase 3: Benutzer `web`) |
 | `MQTT_CA` | – | CA-Zertifikat, schaltet TLS ein |
@@ -95,7 +98,7 @@ python -m pytest server/web/tests     # Tests
 | Weiterleitung nach Login | nur auf eigene Pfade (kein offener Redirect) |
 | Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
 | Passwort ändern | nur mit dem bisherigen Passwort |
-| Passwortraten | nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher |
+| Passwortraten | nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
 | Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
 | Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |
 | Eingehende MQTT-Daten | nur Themen `ack`/`status` und gültige Geräte-IDs |
