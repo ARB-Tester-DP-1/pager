@@ -1,4 +1,4 @@
-// Pager – Hauptprogramm Phase 1 (WLAN + MQTT)
+// Pager – Hauptprogramm Phase 1–2 (WLAN + MQTT, Statusmeldung)
 // Läuft auf beiden Varianten; die Pins stehen in include/board.h.
 // Siehe docs/ANLEITUNG_C3.md bzw. docs/ANLEITUNG_LILYGO.md
 #include <Arduino.h>
@@ -7,10 +7,13 @@
 #include <ArduinoJson.h>
 #include "board.h"
 #include "secrets.h"
+#include "version.h"
+#include "akku.h"
 
 #if defined(BOARD_LILYGO)
 bool pmuInit();
 float pmuAkkuSpannung();
+int pmuAkkuProzent();
 #endif
 
 // Funktionen aus display.cpp und alarm.cpp
@@ -49,6 +52,8 @@ WiFiClient netz;
 PubSubClient mqtt(netz);
 const String themaAlarm = String("pager/") + PAGER_ID + "/alarm";
 const String themaAck   = String("pager/") + PAGER_ID + "/ack";
+const String themaStatus = String("pager/") + PAGER_ID + "/status";
+const unsigned long STATUS_INTERVALL_MS = 30UL * 60UL * 1000UL;  // alle 30 min (Website: offline nach 65 min)
 
 // Letzte 20 msg_ids zur Doppelerkennung
 String bekannt[20];
@@ -94,6 +99,52 @@ void sendeQuittung() {
   }
 }
 
+// ---------- Status (#17) ----------
+// Akkuspannung in Volt, 0 wenn nicht messbar
+float akkuSpannung() {
+#if defined(BOARD_LILYGO)
+  return pmuAkkuSpannung();
+#else
+  // Spannungsteiler 100k/100k → halbe Akkuspannung am ADC; 16 Messungen mitteln
+  uint32_t summe = 0;
+  for (int i = 0; i < 16; i++) summe += analogReadMilliVolts(PIN_AKKU);
+  return summe / 16.0f * 2.0f / 1000.0f;
+#endif
+}
+
+unsigned long letzterStatus = 0;
+bool statusFaellig = true;  // nach jedem (Neu-)Verbinden sofort melden
+
+void sendeStatus() {
+  JsonDocument doc;
+  float v = akkuSpannung();
+  if (akkuPlausibel(v)) {
+    doc["battery_v"] = serialized(String(v, 2));
+#if defined(BOARD_LILYGO)
+    int pct = pmuAkkuProzent();
+    doc["battery_pct"] = pct >= 0 ? pct : akkuProzent(v);
+#else
+    doc["battery_pct"] = akkuProzent(v);
+#endif
+  }  // ohne Akku (Phase 1 am USB) fehlen die Felder, die Website zeigt dann „–“
+  doc["rssi"] = WiFi.RSSI();
+  doc["lte"] = false;
+  doc["fw"] = FW_VERSION;
+  char puffer[160];
+  serializeJson(doc, puffer);
+  // retain: Die Website sieht den letzten Stand auch nach einem eigenen Neustart
+  if (mqtt.publish(themaStatus.c_str(), puffer, true)) {
+    Serial.printf("Status gesendet: %s\n", puffer);
+    letzterStatus = millis();
+    statusFaellig = false;
+  }
+}
+
+void statusPruefen() {
+  if (!mqtt.connected()) return;
+  if (statusFaellig || millis() - letzterStatus >= STATUS_INTERVALL_MS) sendeStatus();
+}
+
 unsigned long letzterVersuch = 0;
 void verbindungHalten() {
   if (WiFi.status() != WL_CONNECTED) return;  // WiFi verbindet sich selbst neu
@@ -104,6 +155,7 @@ void verbindungHalten() {
   // cleanSession = false: Broker hebt Nachrichten auf, solange der Pager offline ist
   if (mqtt.connect(PAGER_ID, MQTT_USER, MQTT_PASSWORD, nullptr, 0, false, nullptr, false)) {
     mqtt.subscribe(themaAlarm.c_str(), 1);
+    statusFaellig = true;
     Serial.println("ok");
   } else {
     Serial.printf("Fehler %d\n", mqtt.state());
@@ -113,7 +165,7 @@ void verbindungHalten() {
 void setup() {
   Serial.begin(115200);
   delay(500);
-  Serial.printf("Pager auf %s\n", BOARD_NAME);
+  Serial.printf("Pager %s auf %s\n", FW_VERSION, BOARD_NAME);
 #if defined(BOARD_LILYGO)
   if (pmuInit()) Serial.printf("Akku: %.2f V\n", pmuAkkuSpannung());
 #endif
@@ -135,6 +187,7 @@ void setup() {
 void loop() {
   verbindungHalten();
   mqtt.loop();
+  statusPruefen();
   alarmLoop();
 
   if (taster1.gedrueckt()) {

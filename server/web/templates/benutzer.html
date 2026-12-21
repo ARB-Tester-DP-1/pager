@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block titel %}Benutzer – Pager{% endblock %}
+{% block inhalt %}
+<h1>Benutzer</h1>
+<table>
+  <thead><tr><th>Name</th><th></th></tr></thead>
+  <tbody>
+  {% for n in namen %}
+    <tr>
+      <td>{{ n }}{% if n == benutzer %} <small>(du)</small>{% endif %}</td>
+      <td>{% if n != benutzer %}
+        <form method="post" action="{{ url_for('benutzer_loeschen', name=n) }}" class="inline" onsubmit="return confirm('{{ n }} wirklich löschen?')">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button class="link">löschen</button>
+        </form>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+
+<form method="post" action="{{ url_for('passwort_aendern') }}" class="karte">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <strong>Eigenes Passwort ändern</strong>
+  <label>Bisheriges Passwort <input type="password" name="alt" required autocomplete="current-password"></label>
+  <label>Neues Passwort <small>(mind. {{ min_pw }} Zeichen)</small> <input type="password" name="neu" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
+  <label>Wiederholen <input type="password" name="neu2" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
+  <button>Ändern</button>
+</form>
+
+<form method="post" action="{{ url_for('benutzer_neu') }}" class="karte">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <strong>Neuer Benutzer</strong>
+  <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9._\-]{2,32}" autocomplete="off"></label>
+  <label>Passwort <small>(mind. {{ min_pw }} Zeichen)</small> <input type="password" name="passwort" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
+  <label>Wiederholen <input type="password" name="passwort2" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
+  <button>Anlegen</button>
+</form>
+<p><small>Alle Benutzer haben dieselben Rechte.</small></p>
+{% endblock %}

@@ -15,6 +15,7 @@ import functools
 import getpass
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
@@ -27,6 +28,13 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 HIER = Path(__file__).resolve().parent
 MAX_TEXT = 160
+GERAET_ID = re.compile(r"[a-z0-9_-]{1,16}")       # wird Teil des MQTT-Themas, also kein / + #
+BENUTZERNAME = re.compile(r"[A-Za-z0-9._-]{2,32}")
+MAX_BEZEICHNUNG = 40
+MIN_PASSWORT = 10
+STATUS_INTERVALL_MIN = 30                          # so oft meldet sich der Pager
+OFFLINE_NACH_MIN = 2 * STATUS_INTERVALL_MIN + 5    # zwei verpasste Meldungen = offline
+AKKU_WARNUNG_PCT = 20
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS benutzer (
@@ -93,13 +101,54 @@ def neue_msg_id(con: sqlite3.Connection) -> str:
     return f"{tag}-{n + 1:04d}"
 
 
+def passwort_pruefen(passwort: str) -> None:
+    if len(passwort) < MIN_PASSWORT:
+        raise ValueError(f"Passwort muss mindestens {MIN_PASSWORT} Zeichen haben")
+
+
 def benutzer_anlegen(pfad: str, name: str, passwort: str) -> None:
-    if len(passwort) < 10:
-        raise ValueError("Passwort muss mindestens 10 Zeichen haben")
+    if not BENUTZERNAME.fullmatch(name):
+        raise ValueError("Name: 2–32 Zeichen, nur Buchstaben, Ziffern, . _ -")
+    passwort_pruefen(passwort)
     db_anlegen(pfad, [])
     with db_verbinden(pfad) as con:
         con.execute("INSERT INTO benutzer(name, pw_hash) VALUES (?, ?)",
                     (name, generate_password_hash(passwort)))
+
+
+def geraet_anlegen(pfad: str, gid: str, bezeichnung: str = "") -> None:
+    if not GERAET_ID.fullmatch(gid):
+        raise ValueError("Geräte-ID: 1–16 Zeichen, nur a–z, 0–9, _ und -")
+    if len(bezeichnung) > MAX_BEZEICHNUNG:
+        raise ValueError(f"Bezeichnung höchstens {MAX_BEZEICHNUNG} Zeichen")
+    with db_verbinden(pfad) as con:
+        con.execute("INSERT INTO geraete(id, bezeichnung) VALUES (?, ?)", (gid, bezeichnung))
+
+
+def alter_minuten(zeitpunkt: str | None, jetzt_: dt.datetime | None = None) -> float | None:
+    """Minuten seit einem ISO-Zeitstempel, None bei fehlendem oder kaputtem Wert."""
+    if not zeitpunkt:
+        return None
+    try:
+        t = dt.datetime.fromisoformat(zeitpunkt)
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.astimezone()
+    jetzt_ = jetzt_ or dt.datetime.now().astimezone()
+    return max((jetzt_ - t).total_seconds() / 60, 0.0)
+
+
+def alter_text(minuten: float | None) -> str:
+    if minuten is None:
+        return "nie"
+    if minuten < 1:
+        return "gerade eben"
+    if minuten < 60:
+        return f"vor {int(minuten)} min"
+    if minuten < 48 * 60:
+        return f"vor {int(minuten // 60)} h"
+    return f"vor {int(minuten // 1440)} Tagen"
 
 
 # --------------------------------------------------------------------------- MQTT
@@ -156,6 +205,8 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes) -> None:
     if len(teile) != 3 or teile[0] != "pager":
         return
     geraet, art = teile[1], teile[2]
+    if not GERAET_ID.fullmatch(geraet) or art not in ("ack", "status"):
+        return
     try:
         daten = json.loads(payload)
         if not isinstance(daten, dict):
@@ -228,6 +279,11 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         def wrapper(*a, **kw):
             if "benutzer" not in session:
                 return redirect(url_for("login", weiter=request.path))
+            # gelöschte Benutzer verlieren sofort den Zugang
+            if not db().execute("SELECT 1 FROM benutzer WHERE name = ?",
+                                (session["benutzer"],)).fetchone():
+                session.clear()
+                return redirect(url_for("login"))
             return f(*a, **kw)
         return wrapper
 
@@ -304,9 +360,118 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     def geraete():
         zeilen = []
         for z in db().execute("SELECT * FROM geraete ORDER BY id").fetchall():
-            status = json.loads(z["status_json"]) if z["status_json"] else {}
-            zeilen.append({"id": z["id"], "zuletzt": z["zuletzt"], **status})
-        return render_template("geraete.html", zeilen=zeilen)
+            try:
+                status = json.loads(z["status_json"]) if z["status_json"] else {}
+            except ValueError:
+                status = {}
+            minuten = alter_minuten(z["zuletzt"])
+            pct = status.get("battery_pct")
+            zeilen.append({
+                **{k: status[k] for k in ("battery_v", "battery_pct", "rssi", "lte", "fw") if k in status},
+                "id": z["id"], "bezeichnung": z["bezeichnung"],
+                "alter": alter_text(minuten),
+                "online": minuten is not None and minuten <= OFFLINE_NACH_MIN,
+                "akku_niedrig": isinstance(pct, (int, float)) and pct < AKKU_WARNUNG_PCT,
+            })
+        return render_template("geraete.html", zeilen=zeilen, offline_nach=OFFLINE_NACH_MIN,
+                               max_bezeichnung=MAX_BEZEICHNUNG)
+
+    @app.route("/geraete/neu", methods=["POST"])
+    @login_noetig
+    def geraet_neu():
+        gid = request.form.get("id", "").strip().lower()
+        try:
+            geraet_anlegen(app.config["DB"], gid, request.form.get("bezeichnung", "").strip())
+            flash(f"Gerät {gid} angelegt", "ok")
+        except ValueError as e:
+            flash(str(e), "fehler")
+        except sqlite3.IntegrityError:
+            flash(f"Gerät {gid} gibt es schon", "fehler")
+        return redirect(url_for("geraete"))
+
+    @app.route("/geraete/<gid>/umbenennen", methods=["POST"])
+    @login_noetig
+    def geraet_umbenennen(gid):
+        neu = request.form.get("bezeichnung", "").strip()
+        if len(neu) > MAX_BEZEICHNUNG:
+            flash(f"Bezeichnung höchstens {MAX_BEZEICHNUNG} Zeichen", "fehler")
+        elif db().execute("UPDATE geraete SET bezeichnung = ? WHERE id = ?", (neu, gid)).rowcount:
+            db().commit()
+            flash(f"Gerät {gid} umbenannt", "ok")
+        else:
+            flash("Unbekanntes Gerät", "fehler")
+        return redirect(url_for("geraete"))
+
+    @app.route("/geraete/<gid>/loeschen", methods=["POST"])
+    @login_noetig
+    def geraet_loeschen(gid):
+        con = db()
+        if con.execute("SELECT 1 FROM nachrichten WHERE geraet = ? LIMIT 1", (gid,)).fetchone():
+            flash(f"{gid} hat Nachrichten im Verlauf und bleibt erhalten", "fehler")
+        elif con.execute("DELETE FROM geraete WHERE id = ?", (gid,)).rowcount:
+            con.commit()
+            flash(f"Gerät {gid} gelöscht", "ok")
+        else:
+            flash("Unbekanntes Gerät", "fehler")
+        return redirect(url_for("geraete"))
+
+    @app.route("/benutzer")
+    @login_noetig
+    def benutzer():
+        namen = [z["name"] for z in db().execute("SELECT name FROM benutzer ORDER BY name")]
+        return render_template("benutzer.html", namen=namen, min_pw=MIN_PASSWORT)
+
+    @app.route("/benutzer/neu", methods=["POST"])
+    @login_noetig
+    def benutzer_neu():
+        name = request.form.get("name", "").strip()
+        pw = request.form.get("passwort", "")
+        if pw != request.form.get("passwort2", ""):
+            flash("Passwörter stimmen nicht überein", "fehler")
+        else:
+            try:
+                benutzer_anlegen(app.config["DB"], name, pw)
+                flash(f"Benutzer {name} angelegt", "ok")
+            except ValueError as e:
+                flash(str(e), "fehler")
+            except sqlite3.IntegrityError:
+                flash(f"Benutzer {name} gibt es schon", "fehler")
+        return redirect(url_for("benutzer"))
+
+    @app.route("/benutzer/passwort", methods=["POST"])
+    @login_noetig
+    def passwort_aendern():
+        con = db()
+        zeile = con.execute("SELECT pw_hash FROM benutzer WHERE name = ?",
+                            (session["benutzer"],)).fetchone()
+        neu = request.form.get("neu", "")
+        if not check_password_hash(zeile["pw_hash"], request.form.get("alt", "")):
+            flash("Bisheriges Passwort ist falsch", "fehler")
+        elif neu != request.form.get("neu2", ""):
+            flash("Neue Passwörter stimmen nicht überein", "fehler")
+        else:
+            try:
+                passwort_pruefen(neu)
+                con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ?",
+                            (generate_password_hash(neu), session["benutzer"]))
+                con.commit()
+                flash("Passwort geändert", "ok")
+            except ValueError as e:
+                flash(str(e), "fehler")
+        return redirect(url_for("benutzer"))
+
+    @app.route("/benutzer/<name>/loeschen", methods=["POST"])
+    @login_noetig
+    def benutzer_loeschen(name):
+        con = db()
+        if name == session["benutzer"]:
+            flash("Den eigenen Zugang kann man nicht löschen", "fehler")
+        elif con.execute("DELETE FROM benutzer WHERE name = ?", (name,)).rowcount:
+            con.commit()
+            flash(f"Benutzer {name} gelöscht", "ok")
+        else:
+            flash("Unbekannter Benutzer", "fehler")
+        return redirect(url_for("benutzer"))
 
     return app
 

@@ -9,8 +9,15 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | Anmelden | `/login` | Benutzername + Passwort |
 | Senden | `/` | Gerät, Priorität (normal/hoch), Text bis 160 Zeichen; zeigt die letzten 5 Nachrichten |
 | Verlauf | `/verlauf` | letzte 200 Nachrichten mit Status „gesendet“ / „✔ quittiert“, Zeit und Weg der Quittung |
-| Geräte | `/geraete` | je Pager: Akku, Signal, LTE ja/nein, Firmware, zuletzt gesehen |
+| Geräte | `/geraete` | je Pager: online/offline, Alter der letzten Meldung, Akku (rot unter 20 %), Signal, Weg (WLAN/LTE-M), Firmware. Darunter: Gerät anlegen, umbenennen, löschen |
+| Benutzer | `/benutzer` | Benutzer anlegen und löschen, eigenes Passwort ändern |
 | Abmelden | `POST /logout` | Sitzung beenden |
+
+**Online/offline:** Der Pager meldet sich alle 30 min. Kam länger als 65 min (zwei verpasste Meldungen + 5 min) nichts, steht er auf „offline“.
+
+**Geräte verwalten:** Die ID muss genau der `PAGER_ID` in `secrets.h` entsprechen (1–16 Zeichen, `a–z`, `0–9`, `_`, `-`), weil sie Teil des MQTT-Themas ist. Ein Gerät mit Nachrichten im Verlauf lässt sich nicht löschen, damit der Verlauf vollständig bleibt. Meldet sich ein unbekannter Pager mit gültiger ID, wird er automatisch angelegt.
+
+**Benutzer:** Alle Benutzer haben dieselben Rechte. Den eigenen Zugang kann man nicht löschen. Ein gelöschter Benutzer verliert sofort den Zugang, auch wenn er noch angemeldet ist.
 
 Die Oberfläche passt sich an Handy-Bildschirme und den Dunkelmodus an. Ist der Broker nicht erreichbar, zeigt jede Seite einen roten Hinweis, und Nachrichten werden nicht als gesendet gespeichert.
 
@@ -57,7 +64,7 @@ flowchart LR
 ## Befehle
 
 ```bash
-python app.py create-user <name>     # Benutzer anlegen (Passwort mind. 10 Zeichen)
+python app.py create-user <name>     # ersten Benutzer anlegen (Passwort mind. 10 Zeichen), weitere dann im Browser
 python app.py                         # starten
 python -m pytest server/web/tests     # Tests
 ```
@@ -70,7 +77,9 @@ python -m pytest server/web/tests     # Tests
 | CSRF | Token in jedem Formular, Vergleich mit `compare_digest` |
 | Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS |
 | Weiterleitung nach Login | nur auf eigene Pfade (kein offener Redirect) |
-| Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Jinja-Autoescape |
+| Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
+| Passwort ändern | nur mit dem bisherigen Passwort |
+| Eingehende MQTT-Daten | nur Themen `ack`/`status` und gültige Geräte-IDs |
 
 ## Betrieb auf dem Server
 

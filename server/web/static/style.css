@@ -22,3 +22,7 @@ small { color:var(--grau); }
 .meldung.ok { background:#dafbe1; color:#1a7f37; }
 .meldung.fehler { background:#ffebe9; color:#cf222e; }
 .ok { color:var(--ok); } .offen { color:var(--grau); } .hoch { color:var(--akzent); font-weight:bold; }
+details.karte { margin:.6rem 0; }
+details.karte summary { cursor:pointer; font-weight:600; }
+details.karte form { display:grid; gap:.5rem; margin-top:.6rem; }
+form.karte { margin-top:1rem; }

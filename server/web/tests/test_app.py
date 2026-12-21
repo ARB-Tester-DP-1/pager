@@ -136,3 +136,132 @@ def test_kurzes_passwort(tmp_path):
     pager_app.db_anlegen(db, [])
     with pytest.raises(ValueError):
         pager_app.benutzer_anlegen(db, "x", "kurz")
+
+
+# --------------------------------------------------------------------------- Geräte (#25, #17)
+def post(c, pfad, daten, seite="/geraete"):
+    return c.post(pfad, data={**daten, "csrf": csrf(c, seite)}, follow_redirects=True).get_data(as_text=True)
+
+
+def test_geraet_anlegen_umbenennen_loeschen(umgebung):
+    app, mqtt, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    assert "Gerät p02 angelegt" in post(c, "/geraete/neu", {"id": "P02", "bezeichnung": "Küche"})
+    assert "Küche" in c.get("/").get_data(as_text=True)          # erscheint im Senden-Formular
+    assert "gibt es schon" in post(c, "/geraete/neu", {"id": "p02"})
+    assert "umbenannt" in post(c, "/geraete/p02/umbenennen", {"bezeichnung": "Flur"})
+    assert "Flur" in c.get("/geraete").get_data(as_text=True)
+    assert "gelöscht" in post(c, "/geraete/p02/loeschen", {})
+    assert "Unbekanntes Gerät" in post(c, "/geraete/p02/loeschen", {})
+
+
+@pytest.mark.parametrize("gid", ["", "p/01", "p+", "#", "a" * 17, "ä1"])
+def test_geraet_ungueltige_id(umgebung, gid):
+    app, _, db = umgebung
+    c = app.test_client()
+    anmelden(c)
+    assert "Geräte-ID" in post(c, "/geraete/neu", {"id": gid})
+
+
+def test_geraet_mit_verlauf_bleibt(umgebung):
+    app, _, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "x", "csrf": csrf(c, "/")})
+    assert "bleibt erhalten" in post(c, "/geraete/p01/loeschen", {})
+
+
+def test_bezeichnung_zu_lang(umgebung):
+    app, _, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    assert "höchstens" in post(c, "/geraete/p01/umbenennen", {"bezeichnung": "x" * 41})
+
+
+def test_status_online_offline_akku(umgebung):
+    app, _, db = umgebung
+    pager_app.verarbeite_eingang(db, "pager/p01/status",
+                                 b'{"battery_v":3.5,"battery_pct":12,"rssi":-70,"lte":false,"fw":"0.2.0"}')
+    c = app.test_client()
+    anmelden(c)
+    html = c.get("/geraete").get_data(as_text=True)
+    assert "● online" in html and "gerade eben" in html
+    assert '<span class="hoch">12 %</span>' in html and "WLAN" in html
+    # 2 Stunden alt → offline
+    with pager_app.db_verbinden(db) as con:
+        alt = (pager_app.dt.datetime.now().astimezone() - pager_app.dt.timedelta(hours=2)).isoformat()
+        con.execute("UPDATE geraete SET zuletzt = ? WHERE id = 'p01'", (alt,))
+    html = c.get("/geraete").get_data(as_text=True)
+    assert "○ offline" in html and "vor 2 h" in html
+
+
+def test_status_unbekanntes_thema_und_id(umgebung):
+    _, _, db = umgebung
+    pager_app.verarbeite_eingang(db, "pager/Bö se/status", b'{"battery_pct":1}')
+    pager_app.verarbeite_eingang(db, "pager/p09/irgendwas", b'{"a":1}')
+    with pager_app.db_verbinden(db) as con:
+        ids = [z[0] for z in con.execute("SELECT id FROM geraete")]
+    assert ids == ["p01"]
+
+
+@pytest.mark.parametrize("minuten,text", [(None, "nie"), (0.5, "gerade eben"), (5, "vor 5 min"),
+                                          (180, "vor 3 h"), (3 * 1440, "vor 3 Tagen")])
+def test_alter_text(minuten, text):
+    assert pager_app.alter_text(minuten) == text
+
+
+def test_alter_minuten_kaputt():
+    assert pager_app.alter_minuten("kein datum") is None
+
+
+# --------------------------------------------------------------------------- Benutzer (#25)
+def test_benutzer_anlegen_und_loeschen(umgebung):
+    app, _, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    pw = {"passwort": "noch-ein-passwort", "passwort2": "noch-ein-passwort"}
+    assert "Benutzer ben angelegt" in post(c, "/benutzer/neu", {"name": "ben", **pw}, "/benutzer")
+    assert "gibt es schon" in post(c, "/benutzer/neu", {"name": "ben", **pw}, "/benutzer")
+    assert "stimmen nicht" in post(c, "/benutzer/neu", {"name": "cara", "passwort": "a" * 12,
+                                                        "passwort2": "b" * 12}, "/benutzer")
+    assert "Name:" in post(c, "/benutzer/neu", {"name": "x y", **pw}, "/benutzer")
+    assert "mindestens" in post(c, "/benutzer/neu", {"name": "cara", "passwort": "kurz",
+                                                     "passwort2": "kurz"}, "/benutzer")
+    assert "eigenen Zugang" in post(c, "/benutzer/anna/loeschen", {}, "/benutzer")
+    assert "Benutzer ben gelöscht" in post(c, "/benutzer/ben/loeschen", {}, "/benutzer")
+
+
+def test_geloeschter_benutzer_fliegt_raus(umgebung):
+    app, _, db = umgebung
+    pager_app.benutzer_anlegen(db, "ben", "noch-ein-passwort")
+    anna, ben = app.test_client(), app.test_client()
+    anmelden(anna)
+    ben.post("/login", data={"name": "ben", "passwort": "noch-ein-passwort", "csrf": csrf(ben)})
+    assert ben.get("/").status_code == 200
+    post(anna, "/benutzer/ben/loeschen", {}, "/benutzer")
+    assert ben.get("/").status_code == 302
+
+
+def test_passwort_aendern(umgebung):
+    app, _, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    assert "falsch" in post(c, "/benutzer/passwort", {"alt": "nein", "neu": "x" * 12, "neu2": "x" * 12}, "/benutzer")
+    assert "stimmen nicht" in post(c, "/benutzer/passwort",
+                                   {"alt": "geheimes-passwort", "neu": "x" * 12, "neu2": "y" * 12}, "/benutzer")
+    assert "Passwort geändert" in post(c, "/benutzer/passwort",
+                                       {"alt": "geheimes-passwort", "neu": "neues-passwort!", "neu2": "neues-passwort!"},
+                                       "/benutzer")
+    neu = app.test_client()
+    assert anmelden(neu, "geheimes-passwort").status_code == 200       # altes geht nicht mehr
+    assert anmelden(neu, "neues-passwort!").status_code == 302
+
+
+def test_verwaltung_braucht_login_und_csrf(umgebung):
+    app, _, _ = umgebung
+    c = app.test_client()
+    assert c.get("/benutzer").status_code == 302
+    anmelden(c)
+    assert c.post("/benutzer/neu", data={"name": "x"}).status_code == 400
+    assert c.post("/geraete/neu", data={"id": "p05"}).status_code == 400

@@ -18,7 +18,9 @@ Aufbau, Konfiguration und Build der Pager-Firmware für beide Hardware-Varianten
 | `platformio.ini` | Umgebungen, Bibliotheken mit festen Versionen | fertig |
 | `include/board.h` | Pinbelegung je Variante | fertig, LilyGO-Pins gegen Pinout prüfen |
 | `include/secrets.example.h` | Vorlage für Zugangsdaten → `secrets.h` | fertig |
-| `src/main.cpp` | WLAN, MQTT, Doppelerkennung, Quittung, entprellte Taster | Phase 1 fertig |
+| `include/version.h` | Firmware-Version (`FW_VERSION`) | fertig |
+| `include/akku.h` | Akkuspannung → Prozent (Kennlinie), Plausibilitätsprüfung | fertig, Kennlinie nach Messung anpassen |
+| `src/main.cpp` | WLAN, MQTT, Doppelerkennung, Quittung, entprellte Taster, Statusmeldung | Phase 1 fertig |
 | `src/display.cpp` | OLED, UTF-8 → CP437 (Umlaute), Wortumbruch | fertig |
 | `src/alarm.cpp` | Motor- und LED-Muster, nicht blockierend, Auto-Stopp nach 60 s | fertig |
 | `src/pmu.cpp` | AXP2101: Laden, Akkuspannung, Modemversorgung (nur LilyGO) | fertig |
@@ -75,6 +77,7 @@ Die Pins stehen in `include/board.h`. Die Umgebung `lilygo-t-sim7080g-s3` setzt 
 | Alarm 60 s ohne Reaktion | Motor und LED aus, Nachricht bleibt offen |
 | WLAN weg | automatische Neuverbindung |
 | MQTT weg | Neuverbindung alle 5 s, persistente Sitzung (Broker liefert nach) |
+| nach jedem Verbinden und alle 30 min | Status auf `pager/<id>/status` mit retain: Akku (nur wenn plausibel, also zwischen 2,5 und 4,5 V), WLAN-Signal, `lte: false`, Firmware-Version |
 
 ## Geplanter Zustandsautomat (ab Phase 3)
 ```mermaid
