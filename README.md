@@ -1059,4 +1059,4 @@ pager/
 
 ## Lizenz
 
-Noch festzulegen (z. B. MIT).
+MIT, siehe [`LICENSE`](LICENSE).
