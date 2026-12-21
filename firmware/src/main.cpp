@@ -23,8 +23,12 @@ void displayMeldung(const char* text, const char* zeitIso, bool hoch);
 int displayWeiterblaettern();
 void displayOn();
 void displayOff();
-void alarmInit(int pinMotor, int pinLed);
-void alarmStart();
+void alarmInit(int pinMotor, int pinLed, int pinPiepser);
+void alarmStart(bool prioHoch);
+bool alarmLautlos();
+bool alarmLautlosUmschalten();
+void alarmPiep();
+void displaySetLautlos(bool l);
 void alarmStop();
 void alarmLoop();
 bool alarmActive();
@@ -102,7 +106,7 @@ void beiNachricht(char* thema, byte* daten, unsigned int laenge) {
   displayOn();
   displayAn = true;
   displayMeldung(text, doc["time"] | "", strcmp(doc["prio"] | "normal", "hoch") == 0);
-  alarmStart();
+  alarmStart(strcmp(doc["prio"] | "normal", "hoch") == 0);
 }
 
 void sendeQuittung() {
@@ -191,7 +195,8 @@ void setup() {
   taster1.begin();
   taster2.begin();
   displayInit(PIN_SDA, PIN_SCL);
-  alarmInit(PIN_MOTOR, PIN_LED);
+  alarmInit(PIN_MOTOR, PIN_LED, PIN_PIEPSER);
+  displaySetLautlos(alarmLautlos());
   displayText("Pager startet ...");
 
   WiFi.mode(WIFI_STA);
@@ -222,9 +227,19 @@ void loop() {
       break;
     default: break;
   }
-  // Taster 2: kurz = weiterblättern (lang: später Statusseite)
-  if (taster2.abfragen() == Druck::Kurz) {
-    if (!displayAn) { displayOn(); displayAn = true; }
-    else displayWeiterblaettern();
+  // Taster 2: kurz = weiterblättern, lang = lautlos ein/aus
+  switch (taster2.abfragen()) {
+    case Druck::Kurz:
+      if (!displayAn) { displayOn(); displayAn = true; }
+      else displayWeiterblaettern();
+      break;
+    case Druck::Lang: {
+      bool l = alarmLautlosUmschalten();
+      displaySetLautlos(l);
+      if (!l) alarmPiep();
+      Serial.println(l ? "Lautlos an" : "Lautlos aus");
+      break;
+    }
+    default: break;
   }
 }

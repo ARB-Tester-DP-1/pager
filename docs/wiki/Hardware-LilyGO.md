@@ -103,7 +103,8 @@ Laut LilyGO sind **alle Kamera-Pins frei, wenn keine Kamera steckt**. Daraus neh
 | SX1278 RST | **14** | D2 |
 | SX1278 DIO0 | **47** | D3 |
 | SX1278 DIO1 | **48** | D4 |
-| Reserve | 8, 18 | XCLK, Reset |
+| Piepser (über 100 Ω) | **18** | Reset |
+| Reserve | 8 | XCLK |
 
 SDA 13 / SCL 21 verwendet LilyGO selbst als Beispiel für einen zusätzlichen I2C-Bus.
 

@@ -68,3 +68,18 @@ def test_display_kasten():
     k = ps.display_kasten("Hallo", "2026-12-21T21:05:00+01:00").splitlines()
     assert k[1] == "▓ " + "21:05 21.12.".ljust(21) + " ▓"
     assert k[2] == "| " + "Hallo".ljust(21) + " |" and len(k) == 4
+
+
+# --------------------------------------------------------------------------- Piepser
+def test_tonmuster_hoch():
+    assert ps.ton_zu_zeit(True, 0) == 4000 and ps.ton_zu_zeit(True, 150) == 3200
+    assert ps.ton_zu_zeit(True, 2500) == 0 and ps.ton_zu_zeit(True, 3000) == 4000
+
+
+def test_tonmuster_normal():
+    assert [ps.ton_zu_zeit(False, t) for t in (0, 100, 200, 300, 400, 500, 600)] == [4000, 0, 4000, 0, 4000, 0, 0]
+    assert ps.ton_zu_zeit(False, 5000) == 4000
+
+
+def test_ton_text_lautlos():
+    assert "lautlos" in ps.ton_text(True, lautlos=True)

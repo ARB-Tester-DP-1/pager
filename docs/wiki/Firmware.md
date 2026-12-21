@@ -19,6 +19,7 @@ Aufbau, Konfiguration und Build der Pager-Firmware für beide Hardware-Varianten
 | `include/board.h` | Pinbelegung je Variante | fertig, LilyGO-Pins gegen Pinout prüfen |
 | `include/secrets.example.h` | Vorlage für Zugangsdaten → `secrets.h` | fertig |
 | `include/version.h` | Firmware-Version (`FW_VERSION`) | fertig |
+| `include/toene.h` | Tonmuster des Piepsers (hoch/normal) | fertig |
 | `include/akku.h` | Akkuspannung → Prozent (Kennlinie), Plausibilitätsprüfung | fertig, Kennlinie nach Messung anpassen |
 | `src/main.cpp` | WLAN, MQTT, Doppelerkennung, Quittung, entprellte Taster, Statusmeldung | Phase 1 fertig |
 | `src/display.cpp` | OLED, UTF-8 → CP437 (Umlaute), Kopfzeile (Uhrzeit, Datum, ! bei hoher Priorität, ▲▼), Wortumbruch, Zeilenumbrüche, Blättern in Seiten zu 7 Zeilen | fertig |
@@ -75,6 +76,8 @@ Die Pins stehen in `include/board.h`. Die Umgebung `lilygo-t-sim7080g-s3` setzt 
 | Taster 1 kurz | Alarm stoppen, Quittung auf `pager/<id>/ack` |
 | Taster 1 lang (1 s) | Display ein/aus |
 | Taster 2 kurz | nächste Seite, nach der letzten wieder die erste; schaltet ein ausgeschaltetes Display ein |
+| Taster 2 lang (1 s) | lautlos ein/aus, bleibt nach Neustart erhalten; Kopfzeile zeigt `x` |
+| Alarm | Vibration und LED 500 ms an/aus; Piepser je nach Priorität (siehe [Hardware C3, Piepser](Hardware-C3.md#piepser-passiver-piezo-schallwandler-4-khz)) |
 | Alarm 60 s ohne Reaktion | Motor und LED aus, Nachricht bleibt offen |
 | WLAN weg | automatische Neuverbindung |
 | MQTT weg | Neuverbindung alle 5 s, persistente Sitzung (Broker liefert nach) |
