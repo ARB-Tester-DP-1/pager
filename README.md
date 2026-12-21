@@ -1,11 +1,11 @@
 # ESP32-Pager
 
-Ein selbst gebauter Pager auf Basis eines ESP32. Nachrichten werden über eine Weboberfläche abgeschickt und kommen auf zwei unabhängigen Wegen beim Pager an:
+Ein selbst gebauter Pager auf Basis eines ESP32. Nachrichten werden über eine Weboberfläche abgeschickt und erreichen den Pager auf zwei Wegen:
 
-1. **Mobilfunk (Hauptweg):** LTE-M / NB-IoT → Internet → MQTT-Broker
-2. **433-MHz-Funk (Zusatzweg):** eigener Funksender → Pager, auch ohne Mobilfunknetz
+1. **Mobilfunk (Hauptweg):** LTE-M / NB-IoT → Internet → MQTT-Broker → Pager
+2. **433-MHz-Funk (Zusatzweg):** eigene Funksendeeinheit → Pager, ohne Mobilfunknetz
 
-Der Pager vibriert, blinkt, zeigt die Nachricht auf einem OLED an und kann per Taster quittiert werden. Die Quittung geht über Mobilfunk zurück an den Server.
+Der Pager vibriert, blinkt, zeigt die Nachricht auf einem OLED an und wird per Taster quittiert. Die Quittung geht über Mobilfunk zurück an den Server.
 
 > **Hinweis:** Dies ist ein privates Lern- und Bastelprojekt. Es ersetzt **keinen** offiziellen Meldeempfänger (z. B. für Feuerwehr oder Rettungsdienst) und darf für keine sicherheitskritische Alarmierung verwendet werden.
 
@@ -17,34 +17,42 @@ Der Pager vibriert, blinkt, zeigt die Nachricht auf einem OLED an und kann per T
 2. [Systemübersicht](#2-systemübersicht)
 3. [Komponenten im Detail](#3-komponenten-im-detail)
 4. [Schaltung und Pinbelegung](#4-schaltung-und-pinbelegung)
-5. [Stromversorgung](#5-stromversorgung)
+5. [Stromversorgung und Akkulaufzeit](#5-stromversorgung-und-akkulaufzeit)
 6. [Software-Architektur](#6-software-architektur)
 7. [MQTT-Themen und Nachrichtenformat](#7-mqtt-themen-und-nachrichtenformat)
-8. [Sicherheit](#8-sicherheit)
-9. [Aufbau Schritt für Schritt](#9-aufbau-schritt-für-schritt)
-10. [Rechtliches zum Funk](#10-rechtliches-zum-funk)
-11. [Einkaufsliste](#11-einkaufsliste)
-12. [Offene Punkte](#12-offene-punkte)
-13. [Repository-Struktur](#13-repository-struktur)
+8. [Funkweg im Detail](#8-funkweg-im-detail)
+9. [Sicherheit](#9-sicherheit)
+10. [Aufbau Schritt für Schritt](#10-aufbau-schritt-für-schritt)
+11. [Fehlerfälle und Verhalten](#11-fehlerfälle-und-verhalten)
+12. [Rechtliches zum Funk](#12-rechtliches-zum-funk)
+13. [Einkaufsliste](#13-einkaufsliste)
+14. [Offene Punkte und Entscheidungen](#14-offene-punkte-und-entscheidungen)
+15. [Repository-Struktur](#15-repository-struktur)
+16. [Glossar](#16-glossar)
 
 ---
 
 ## 1. Funktionsprinzip
 
-Ein klassischer Pager ist ein reiner Empfänger: Eine Leitstelle sendet, der Pager lauscht. Dieses Projekt erweitert das Prinzip:
+Ein klassischer Pager ist ein reiner Empfänger: Eine Leitstelle sendet, der Pager lauscht. Dieses Projekt erweitert das Prinzip um einen Rückkanal (Quittung) und einen zweiten Übertragungsweg.
 
-| Schritt | Was passiert |
-|---|---|
-| 1 | Ein Benutzer meldet sich auf der Website an und schreibt eine Nachricht. |
-| 2 | Der Webserver veröffentlicht die Nachricht auf dem MQTT-Broker (Mosquitto). |
-| 3a | Der Pager ist per LTE-M mit dem Broker verbunden und bekommt die Nachricht sofort. |
-| 3b | Parallel holt die Funksendeeinheit die Nachricht vom Broker und sendet sie auf 433 MHz aus. |
-| 4 | Der Pager erkennt anhand der Nachrichten-ID, ob er die Nachricht schon über den anderen Weg hat, und zeigt sie nur einmal an. |
-| 5 | Der Pager vibriert, die LED blinkt, das Display zeigt den Text. |
-| 6 | Der Benutzer drückt den Quittier-Taster. Die Quittung geht per MQTT zurück, die Website zeigt „gelesen“. |
+| Schritt | Was passiert | Wo |
+|---|---|---|
+| 1 | Benutzer meldet sich auf der Website an und schreibt eine Nachricht. | Browser → Pi 4 |
+| 2 | Das Backend vergibt eine eindeutige `msg_id` und veröffentlicht die Nachricht auf dem Broker. | Pi 4 |
+| 3a | Der Pager ist per LTE-M mit dem Broker verbunden und bekommt die Nachricht. | Mobilfunk |
+| 3b | Gleichzeitig holt die Funksendeeinheit die Nachricht und sendet sie auf 433 MHz. | 433 MHz |
+| 4 | Der Pager prüft die `msg_id`. Kennt er sie schon vom anderen Weg, verwirft er die Kopie. | Pager |
+| 5 | Alarm: Motor vibriert, LED blinkt, Display zeigt Text und Empfangsweg. | Pager |
+| 6 | Benutzer drückt Taster 1. Die Quittung geht per MQTT zurück, die Website zeigt „gelesen“. | Pager → Pi 4 |
 
 **Warum zwei Wege?**
-Mobilfunk funktioniert fast überall, fällt aber bei Netzstörungen oder in Funklöchern (Keller, Tiefgarage) aus. Der 433-MHz-Weg ist lokal begrenzt, aber unabhängig vom Internet. Zusammen erhöhen sie die Zustellwahrscheinlichkeit.
+Mobilfunk deckt fast überall ab, fällt aber in Funklöchern (Keller, Tiefgarage) oder bei Netzstörungen aus. Der 433-MHz-Weg reicht nur einige hundert Meter bis wenige Kilometer, braucht aber kein Mobilfunknetz.
+
+**Grenzen (ehrlich):**
+- Der Funkweg ist nur dann unabhängig vom Internet, wenn die Funksendeeinheit direkt am Server steht (siehe [Abschnitt 2.1](#21-standort-der-funksendeeinheit)).
+- Fällt der Server selbst aus (Strom, Internetanschluss), kommt über **keinen** Weg eine Nachricht an.
+- Über Funk gibt es keine Quittung, weil der Pager auf 433 MHz nur empfängt.
 
 ---
 
@@ -57,36 +65,46 @@ flowchart LR
     subgraph PI4 [Raspberry Pi 4 Model B – Server]
         W[Website<br/>Backend]
         M[(Mosquitto<br/>MQTT-Broker)]
+        DB[(SQLite)]
         W -- publish --> M
+        W --- DB
     end
 
-    M -- "MQTT über TLS (Port 8883)<br/>Internet / LTE-M" --> P
+    M -- "MQTT über TLS, Port 8883<br/>Internet → LTE-M" --> P
 
-    subgraph SEND [Raspberry Pi Zero 2 W – Funksendeeinheit]
+    subgraph SEND [Funksendeeinheit]
         Z[Sende-Dienst]
         T[SX1278<br/>433 MHz]
         Z -- SPI --> T
     end
 
-    M -- "MQTT über WireGuard-VPN" --> Z
+    M -- "MQTT (lokal oder über WireGuard)" --> Z
     T -. "433 MHz Funk" .-> P
 
     subgraph PAGER [Pager – ESP32]
         P[Firmware]
     end
 
-    P -- "Quittung (MQTT, nur Mobilfunk)" --> M
+    P -- "Quittung + Status (MQTT, nur LTE)" --> M
 ```
 
-**Die drei Geräte:**
+| Gerät | Rolle | Standort | Läuft |
+|---|---|---|---|
+| Raspberry Pi 4 Model B (1 GB, vorhanden) | Website, MQTT-Broker, Datenbank, VPN-Server | zu Hause | dauerhaft |
+| Funksendeeinheit (Pi Zero 2 W + SX1278) | sendet Nachrichten auf 433 MHz | siehe 2.1 | dauerhaft |
+| Pager (ESP32) | Empfang, Alarm, Quittung | am Körper | Akku |
 
-| Gerät | Rolle | Standort |
-|---|---|---|
-| Raspberry Pi 4 Model B (1 GB) | Server: Website, MQTT-Broker, Benutzerverwaltung | Zuhause, dauerhaft an |
-| Raspberry Pi Zero 2 W + SX1278 | Funksendeeinheit für den 433-MHz-Weg | Dort, wo der Funk gebraucht wird; per VPN mit dem Pi 4 verbunden |
-| Pager (ESP32) | Empfänger mit Display, Motor, LED, Tastern, Akku | Mobil, am Körper |
+### 2.1 Standort der Funksendeeinheit
 
-> Steht die Funksendeeinheit am selben Ort wie der Pi 4, kann das SX1278 auch direkt an den Pi 4 angeschlossen werden. Der zweite Pi und das VPN sind nur nötig, wenn der Sender woanders stehen soll.
+Die Funksendeeinheit bekommt ihre Nachrichten vom Broker. Wie sie mit ihm verbunden ist, entscheidet, wie unabhängig der Funkweg wirklich ist.
+
+| Variante | Aufbau | Unabhängig vom Internet? | Bewertung |
+|---|---|---|---|
+| **A – am Server** | SX1278 direkt am Pi 4 (SPI) oder Pi Zero im selben Heimnetz | **ja**, solange der Pi 4 läuft | empfohlen für den Anfang |
+| B – entfernt | Pi Zero an einem anderen Ort, per WireGuard über das Internet verbunden | **nein**, VPN braucht Internet an beiden Orten | nur für größere Abdeckung |
+| C – Broker im Rechenzentrum | Mosquitto und Website auf einem gemieteten Server (VPS), Pi 4 und Pi Zero sind Clients | nein, aber Stromausfall zu Hause legt das System nicht lahm | später überlegen |
+
+**Entscheidung offen** (siehe [Abschnitt 14](#14-offene-punkte-und-entscheidungen)). Bei Variante A entfällt der zweite Pi und das VPN.
 
 ---
 
@@ -95,106 +113,139 @@ flowchart LR
 ### 3.1 Pager
 
 #### ESP32-Entwicklungsboard (Mikrocontroller)
-Das „Gehirn“ des Pagers. Der ESP32 steuert alle anderen Bauteile, verarbeitet Nachrichten und spart im Schlafmodus Strom.
+Das „Gehirn“ des Pagers. Steuert alle Bauteile, verarbeitet Nachrichten und schläft zwischendurch, um Strom zu sparen.
 
-- **Phase 1:** ESP32-C3-DevKitM-1 (günstig, reicht für Display, Motor, LED, Taster).
-- **Endausbau:** ESP32-S3 empfohlen. Der C3 hat zu wenige freie Pins für Mobilfunkmodul (UART) **und** Funkmodul (SPI) gleichzeitig (siehe [Abschnitt 4.3](#43-pinbelegung-endausbau-esp32-s3-vorläufig)).
-- Arbeitet mit **3,3 V**. Kein Pin darf mehr als 3,3 V bekommen.
+- **Phase 1–2:** ESP32-C3-DevKitM-1 (RISC-V, 1 Kern, 160 MHz, WLAN, Bluetooth LE). Günstig und für Display, Motor, LED und Taster ausreichend.
+- **Ab Phase 3:** ESP32-S3. Der C3 hat nach Abzug von Flash-, USB-, Boot- und Programmier-Pins nur etwa 8 frei nutzbare Pins. Mobilfunk (UART + PWRKEY = 3 Pins) und Funk (SPI + RST + DIO = 6–7 Pins) passen zusätzlich zu Display, Motor, LED und Tastern nicht mehr darauf.
+- Logikpegel **3,3 V**. Kein Pin verträgt 5 V.
+
+#### Alternative: LilyGO T-SIM7080G-S3
+Eine Platine mit ESP32-S3, SIM7080G, Akkulader und Energieverwaltungs-Chip (PMU). Ersetzt ESP32-Board, Waveshare-Board, TP4056 und LDO.
+
+| | Einzelbauteile | LilyGO T-SIM7080G-S3 |
+|---|---|---|
+| Verkabelung | viele Jumper zwischen den Boards | fast keine |
+| Baugröße | groß | deutlich kleiner |
+| Stromversorgung | selbst lösen (LDO, Elko) | auf der Platine gelöst |
+| Lerneffekt | hoch | mittel |
+| Risiko Fehlverdrahtung | höher | gering |
+
+**Entscheidung vor Phase 3** (siehe [Abschnitt 14](#14-offene-punkte-und-entscheidungen)). Das SX1278 und das Display kommen in beiden Fällen extra dazu.
 
 #### OLED-Display 0,96 Zoll, SSD1306, I2C
 Zeigt Nachrichtentext, Uhrzeit, Akkustand und Empfangsweg (LTE / Funk).
 
-- 128 × 64 Pixel, einfarbig.
-- Anschluss über **I2C**: nur zwei Datenleitungen (SDA = Daten, SCL = Takt) plus Strom.
-- I2C-Adresse meist **0x3C**.
+- 128 × 64 Pixel, einfarbig, bei Textgröße 1 etwa 21 Zeichen × 8 Zeilen.
+- Anschluss über **I2C**: SDA (Daten) und SCL (Takt), plus 3,3 V und GND.
+- Adresse meist **0x3C** (bei manchen Modulen 0x3D).
+- Verbraucht eingeschaltet je nach Inhalt etwa 10–20 mA. Deshalb nach 30 s automatisch aus.
 
-#### Vibrationsmotor (3 V, ca. 85 mA)
-Spürbarer Alarm. Ein kleiner Motor mit Unwucht.
+#### Vibrationsmotor (EKULIT VM1003A3.0, 3 V, 85 mA)
+Spürbarer Alarm durch eine Unwucht auf der Motorwelle.
 
-- Braucht mehr Strom, als ein ESP32-Pin liefern darf (max. ca. 20–40 mA). Deshalb wird er über einen **Transistor** geschaltet.
+- 85 mA sind deutlich mehr, als ein ESP32-Pin liefern darf (empfohlen max. ca. 20 mA). Deshalb über einen Transistor geschaltet.
 
-#### Transistor BC337 (NPN)
-Elektronischer Schalter für den Motor. Ein kleiner Strom vom ESP32 an der **Basis** lässt einen großen Strom vom **Kollektor** zum **Emitter** fließen.
+#### Transistor BC337-25 (NPN)
+Elektronischer Schalter für den Motor. Ein kleiner Basisstrom lässt einen großen Strom von Kollektor zu Emitter fließen.
 
-- Bis 800 mA belastbar, für den Motor mehr als genug.
+- Kollektorstrom bis 800 mA, Stromverstärkung (hFE) der Gruppe -25: 160–400.
+- Für 85 mA Motorstrom reichen rechnerisch etwa 0,5 mA Basisstrom. Mit 2,6 mA (siehe unten) ist der Transistor sicher voll durchgeschaltet.
 
 #### Widerstand 1 kΩ (Basiswiderstand)
-Begrenzt den Strom vom ESP32-Pin in die Basis des Transistors auf ca. 2–3 mA. Ohne ihn würde der Pin überlastet.
+Begrenzt den Strom vom ESP32-Pin in die Basis:
+
+```
+I_B = (3,3 V − 0,7 V) / 1000 Ω ≈ 2,6 mA
+```
 
 #### Diode 1N4148 (Freilaufdiode)
-Ein Motor ist eine Spule. Beim Abschalten erzeugt sie eine kurze, hohe Gegenspannung, die den Transistor zerstören kann. Die Diode liegt **parallel zum Motor** und leitet diese Spannungsspitze ab.
+Der Motor ist eine Spule. Beim Abschalten erzeugt sie eine kurze Gegenspannung, die den Transistor zerstören kann. Die Diode liegt **parallel zum Motor, in Sperrrichtung** (Kathode zu Plus) und schließt diese Spitze kurz.
 
 #### LED + Widerstand 220 Ω
-Optischer Alarm und Statusanzeige (z. B. blinkt bei ungelesener Nachricht).
+Optischer Alarm und Statusanzeige.
 
-- Der 220-Ω-Widerstand begrenzt den Strom auf ca. 5–6 mA, damit LED und Pin nicht überlastet werden.
+```
+I_LED = (3,3 V − 2,0 V) / 220 Ω ≈ 6 mA   (rote LED, Flussspannung ca. 2 V)
+```
 
-#### Taster (2 Stück)
-- **Taster 1:** Nachricht quittieren / Alarm stoppen
-- **Taster 2:** Durch Nachrichten blättern / Display einschalten
+| Muster | Bedeutung |
+|---|---|
+| schnelles Blinken | Alarm aktiv |
+| kurzer Blitz alle 10 s | ungelesene Nachricht |
+| aus | nichts Neues |
 
-Sie schalten gegen GND. Der ESP32 nutzt seinen **internen Pull-up-Widerstand**, sodass der Pin im Ruhezustand HIGH ist und beim Drücken LOW wird. Ein Taster kann den ESP32 auch aus dem Tiefschlaf wecken.
+#### Taster (2 Stück, 6 × 6 mm)
+| Taster | Kurz drücken | Lang drücken (2 s) |
+|---|---|---|
+| 1 | Alarm stoppen und quittieren | Display ein/aus |
+| 2 | nächste Nachricht | Statusseite (Akku, Signal, Verbindung) |
 
-#### LiPo-Akku 3,7 V, 1000 mAh (mit Schutzschaltung)
-Energiequelle für den mobilen Betrieb.
+Beide schalten gegen GND. Der **interne Pull-up** des ESP32 hält den Pin im Ruhezustand auf HIGH, gedrückt wird er LOW. Entprellung in der Software (ca. 30 ms). Taster 1 dient auch als Weckquelle aus dem Schlaf.
 
-- Spannung: ca. 4,2 V (voll) bis 3,0 V (leer).
-- Die eingebaute Schutzschaltung (PCM) verhindert Tiefentladung, Überladung und Kurzschluss.
+#### LiPo-Akku 3,7 V, 1000 mAh (Akyga LP803040, mit Schutzschaltung)
+- Spannung: 4,2 V voll, 3,7 V nominal, ca. 3,0 V leer.
+- Maße 40 × 30 × 8 mm, 20 g, JST-Stecker.
+- Die Schutzschaltung (PCM) schaltet bei Tiefentladung, Überladung und Kurzschluss ab.
 
 #### Ladeplatine TP4056 mit USB-C
-Lädt den Akku sicher über USB-C mit max. 1 A und schützt ihn zusätzlich.
+Lädt den Akku mit max. 1 A nach dem Verfahren Konstantstrom/Konstantspannung bis 4,2 V.
+
+- Bei 1000 mAh entspricht 1 A der Laderate 1 C, das ist die Obergrenze. Schonender sind 0,5 A. Der Ladestrom lässt sich über den Widerstand R_PROG auf der Platine ändern (laut TP4056-Datenblatt: 2,4 kΩ ≈ 0,5 A).
+- Der Pager darf während des Ladens laufen.
 
 #### INA219 (Strom- und Spannungsmesser)
-Nur für die Entwicklung: misst, wie viel Strom der Pager in jedem Zustand (Schlaf, Empfang, Alarm) verbraucht. Daraus lässt sich die Akkulaufzeit berechnen.
+Nur für die Entwicklung. Misst den Strom in jedem Betriebszustand, um die Akkulaufzeit zu berechnen (siehe [Abschnitt 5.2](#52-strombudget)).
 
-- Ebenfalls I2C, Adresse **0x40**. Kann am selben Bus wie das Display hängen.
+- I2C, Adresse **0x40**, teilt sich den Bus mit dem Display.
+- Messbereich bis ±3,2 A über einen 0,1-Ω-Shunt, Auflösung ca. 0,1 mA. Für Ströme unter 1 mA (Tiefschlaf) zu ungenau, dafür ein Multimeter im µA-Bereich nehmen.
 
-#### Mobilfunkmodul SIM7080G (Waveshare-Board)
-Verbindet den Pager mit dem Internet über **LTE-M (Cat-M1)** oder **NB-IoT**. Beide Verfahren sind für IoT-Geräte gemacht: wenig Daten, wenig Stromverbrauch, gute Gebäudedurchdringung.
+#### Mobilfunkmodul SIM7080G (Waveshare-Board für Raspberry Pi Pico)
+Verbindet den Pager über **LTE-M (Cat-M1)** oder **NB-IoT** mit dem Internet.
 
-- Wird über **UART** (serielle Schnittstelle: TX, RX) mit AT-Befehlen gesteuert.
-- Hat zusätzlich **GNSS** (GPS), optional für Standortanzeige.
-- Das Board ist für den Raspberry Pi Pico gebaut. Es lässt sich mit Jumper-Kabeln am ESP32 betreiben, die Pins müssen dafür einzeln verbunden werden (siehe Waveshare-Wiki).
-- Antennen für LTE und GPS liegen bei.
+| | LTE-M | NB-IoT |
+|---|---|---|
+| Datenrate | bis ca. 1 Mbit/s | wenige 10 kbit/s |
+| Verzögerung | gering (ca. 100 ms) | hoch (Sekunden) |
+| Mobilität (Zellwechsel) | ja | eingeschränkt |
+| Für den Pager | **bevorzugt** | Notlösung |
 
-#### IoT-SIM (1NCE)
-Prepaid-SIM speziell für IoT: 10 Jahre Laufzeit, fester Preis, ausreichend Datenvolumen für Textnachrichten.
+- Steuerung über **UART** mit AT-Befehlen.
+- Zusätzlich **GNSS** (GPS) eingebaut, optional für Standortanzeige.
+- Antennen für LTE und GNSS liegen bei.
+- Das Board ist für den Pico gebaut. Am ESP32 werden die benötigten Pins einzeln verbunden. Die Pin-Zuordnung und die Spannungsversorgung stehen im Waveshare-Wiki zum Produkt „SIM7080G NB-IoT/Cat-M/GNSS for Raspberry Pi Pico“ und müssen vor dem Anschließen geprüft werden.
+- Der SIM-Slot arbeitet laut Produkthinweis mit 1,8 V. Die SIM-Karte muss das unterstützen.
 
-- Eine MQTT-Nachricht ist nur wenige hundert Byte groß. Selbst tausende Nachrichten verbrauchen kaum Volumen.
+#### IoT-SIM (1NCE Lifetime Flat)
+- 12 € für 10 Jahre plus 1 € für die Karte, inklusive Datenvolumen und SMS.
+- Eine Nachricht ist wenige hundert Byte groß. Selbst tausende Nachrichten verbrauchen kaum Volumen.
+- APN: `iot.1nce.net`.
 
-#### Funkmodul SX1278 (433 MHz, Empfang am Pager)
-Empfängt die Nachrichten der Funksendeeinheit.
-
-- Kann LoRa und FSK. Mit FSK lassen sich auch POCSAG-ähnliche Pager-Signale empfangen.
-- Anschluss über **SPI** (SCK, MOSI, MISO, NSS) plus RST und DIO0 (Interrupt „Paket empfangen“).
-- **Nur 3,3 V!**
-- Im Pager wird das Modul ausschließlich als **Empfänger** betrieben.
+#### Funkmodul SX1278 (433 MHz, Empfänger im Pager)
+- Kann **LoRa** (sehr empfindlich, große Reichweite, langsam) und **FSK** (schneller, für POCSAG-ähnliche Signale).
+- Anschluss über **SPI** (SCK, MOSI, MISO, NSS) plus RST und DIO0.
+- Empfangsstrom ca. 10–12 mA, Schlafstrom unter 1 µA. Deshalb wird der Empfang getaktet (siehe [Abschnitt 8.3](#83-getakteter-empfang)).
+- **Nur 3,3 V.**
 
 ### 3.2 Funksendeeinheit
 
-#### Raspberry Pi Zero 2 W
-Kleiner Linux-Rechner mit WLAN. Er hält eine VPN-Verbindung zum Pi 4, abonniert die Nachrichten vom Broker und gibt sie an das Funkmodul weiter.
+| Bauteil | Zweck |
+|---|---|
+| Raspberry Pi Zero 2 W | Linux-Rechner, verbindet sich mit dem Broker, steuert das SX1278. Bei Variante A optional, dann hängt das SX1278 am Pi 4. |
+| SX1278 + 433-MHz-Antenne (SMA, 2,5 dBi) | Sender. Die Antenne bringt mehr Reichweite als ein Drahtstück. |
+| SanDisk High Endurance 32 GB | System-Karte, für Dauerbetrieb mit vielen Schreibzugriffen gebaut. |
+| Offizielles Netzteil 5,1 V / 2,5 A, Micro-USB | stabile Versorgung, verhindert Abstürze durch Unterspannung. |
 
-#### SX1278 (433 MHz, Sender) + Antenne
-Gleiches Modul wie im Pager, hier als **Sender**. Die Antenne mit SMA-Anschluss sorgt für bessere Reichweite als ein Drahtstück.
+### 3.3 Server (Raspberry Pi 4 Model B, 1 GB)
 
-#### SD-Karte (SanDisk High Endurance 32 GB)
-Betriebssystem und Software. „High Endurance“ hält Dauerbetrieb mit vielen Schreibzugriffen deutlich länger aus als normale Karten.
+| Dienst | Aufgabe | Port |
+|---|---|---|
+| Mosquitto | MQTT-Broker, Nachrichtenzentrale | 8883/TCP (TLS) |
+| Nginx | HTTPS für die Website, leitet an das Backend weiter | 443/TCP |
+| Backend (Python, Flask) | Login, Nachrichten, Verlauf, Quittungen | intern 5000 |
+| SQLite | Benutzer, Nachrichten, Quittungen | – |
+| WireGuard | VPN, nur bei Variante B | 51820/UDP |
 
-#### Netzteil (offiziell, 5,1 V / 2,5 A, Micro-USB)
-Stabile Versorgung für den Pi Zero. Billige Netzteile führen oft zu Abstürzen.
-
-### 3.3 Server
-
-#### Raspberry Pi 4 Model B (1 GB) – vorhanden
-Läuft dauerhaft und stellt bereit:
-
-- **Mosquitto:** MQTT-Broker, die Nachrichtenzentrale. Alle Geräte verbinden sich hierhin.
-- **Website:** Anmeldung, Nachricht schreiben, Verlauf, Quittungsstatus.
-- **WireGuard:** VPN-Server für die Funksendeeinheit.
-- **Nginx:** Webserver vor der Website, kümmert sich um HTTPS.
-
-1 GB RAM reicht dafür aus.
+1 GB RAM reicht für diese Dienste.
 
 ---
 
@@ -205,55 +256,68 @@ Läuft dauerhaft und stellt bereit:
 #### Motor-Treiber
 
 ```
-           3V3
-            │
-       ┌────┴────┐
-       │         │
-     (Motor)   ──┴── 1N4148
-       │       ──▲──  (Strich/Kathode zeigt nach oben zu 3V3)
-       │         │
-       └────┬────┘
-            │
-            C
-GPIO6 ──[1 kΩ]── B   BC337
-            E
-            │
-           GND
+            3V3
+             │
+        ┌────┴────┐
+        │         │
+     (Motor)    ──┴──  1N4148
+        │       ──▲──  Kathode (Strich) oben, zu 3V3
+        │         │
+        └────┬────┘
+             │
+             C
+GPIO ──[1 kΩ]── B   BC337-25
+             E
+             │
+            GND
 ```
 
-**Funktion:** GPIO6 HIGH → Strom fließt über 1 kΩ in die Basis → Transistor leitet → Motor läuft. GPIO6 LOW → Transistor sperrt → Motor aus, die Diode fängt die Spannungsspitze ab.
+GPIO HIGH → Basisstrom fließt → Transistor leitet → Motor läuft.
+GPIO LOW → Transistor sperrt → Motor aus, die Diode fängt die Spannungsspitze ab.
 
-> Beim BC337 im TO-92-Gehäuse (flache Seite zu dir, Beine nach unten) ist die Reihenfolge meist **C – B – E**. Immer im Datenblatt prüfen.
+> Beim BC337 im TO-92-Gehäuse (flache Seite zu dir, Beine nach unten) ist die Reihenfolge meist **C – B – E**. Immer im Datenblatt des konkreten Herstellers prüfen.
+
+> Wird der Motor statt aus 3V3 direkt aus dem Akku versorgt, entlastet das den Spannungsregler. Er läuft dann bei vollem Akku (4,2 V) etwas stärker, das ist für den Motor unkritisch.
 
 #### LED
 
 ```
-GPIO7 ──[220 Ω]──►|── GND
-                 LED (langes Bein = Anode, zum Widerstand)
+GPIO ──[220 Ω]──►|── GND
+                LED: langes Bein (Anode) zum Widerstand
 ```
 
 #### Taster
 
 ```
-GPIO1 ──[Taster 1]── GND      (interner Pull-up aktiv)
-GPIO3 ──[Taster 2]── GND      (interner Pull-up aktiv)
+GPIO ──[Taster]── GND      (interner Pull-up aktiv)
 ```
 
 #### I2C-Bus (Display + INA219)
 
 ```
-3V3 ─────┬──────────┐
-GND ─────┼────┬─────┼────┐
-GPIO4 ───┼SDA─┼─────┼SDA │
-GPIO5 ───┼SCL─┼─────┼SCL │
-       [OLED 0x3C] [INA219 0x40]
+3V3   ──┬──────────────┬──────────
+GND   ──┼──┬───────────┼──┬───────
+SDA   ──┼──┼──┬────────┼──┼──┬────
+SCL   ──┼──┼──┼──┬─────┼──┼──┼──┬─
+        V  G  D  C     V  G  D  C
+       [ OLED 0x3C ]  [ INA219 0x40 ]
 ```
 
-Beide Bauteile hängen parallel an denselben zwei Leitungen. Sie werden über ihre Adresse unterschieden.
+Beide Module haben in der Regel eigene Pull-up-Widerstände auf SDA und SCL. Zusätzliche Widerstände sind nicht nötig.
 
-### 4.2 Pinbelegung Phase 1 (ESP32-C3-DevKitM-1)
+#### Akkuspannung messen
 
-| Funktion | ESP32-C3-Pin | Gegenstelle |
+```
+Akku + ──[100 kΩ]──┬──[100 kΩ]── GND
+                   │
+                 GPIO (ADC)
+```
+
+Halbiert die Akkuspannung: 4,2 V → 2,1 V. Der Teiler zieht dauerhaft ca. 21 µA, das ist vernachlässigbar. Ein 100-nF-Kondensator vom ADC-Pin nach GND beruhigt die Messung.
+
+### 4.2 Pinbelegung Phase 1–2 (ESP32-C3-DevKitM-1)
+
+| Funktion | Pin | Gegenstelle |
 |---|---|---|
 | I2C SDA | GPIO4 | OLED SDA, INA219 SDA |
 | I2C SCL | GPIO5 | OLED SCL, INA219 SCL |
@@ -261,18 +325,24 @@ Beide Bauteile hängen parallel an denselben zwei Leitungen. Sie werden über ih
 | LED | GPIO7 | 220 Ω → LED |
 | Taster 1 | GPIO1 | Taster → GND |
 | Taster 2 | GPIO3 | Taster → GND |
-| 3,3 V | 3V3 | OLED VCC, INA219 VCC, Motor + |
+| Akkuspannung | GPIO0 | Spannungsteiler (ab Phase 2) |
+| 3,3 V | 3V3 | OLED, INA219, Motor + |
 | Masse | GND | alle GND |
 
-**Bewusst nicht verwendet:**
-- **GPIO2, GPIO8, GPIO9:** Strapping-Pins. Ihr Pegel beim Einschalten bestimmt den Startmodus.
-- **GPIO12–17:** intern für den Flash-Speicher belegt.
-- **GPIO18/19:** USB.
-- **GPIO20/21:** UART0, wird zum Programmieren über USB gebraucht.
+**Nicht verwenden beim C3:**
 
-### 4.3 Pinbelegung Endausbau (ESP32-S3, vorläufig)
+| Pins | Grund |
+|---|---|
+| GPIO2, GPIO8, GPIO9 | Strapping-Pins: bestimmen beim Einschalten den Startmodus |
+| GPIO12–17 | intern für den Flash-Speicher |
+| GPIO18, GPIO19 | USB |
+| GPIO20, GPIO21 | UART0, wird zum Programmieren über den USB-Wandler gebraucht |
 
-| Funktion | ESP32-S3-Pin | Gegenstelle |
+Damit bleiben nur GPIO0, 1, 3, 4, 5, 6, 7 und 10 frei. Deshalb der Wechsel auf den S3 ab Phase 3.
+
+### 4.3 Pinbelegung ab Phase 3 (ESP32-S3, vorläufig)
+
+| Funktion | Pin | Gegenstelle |
 |---|---|---|
 | I2C SDA | GPIO8 | OLED, INA219 |
 | I2C SCL | GPIO9 | OLED, INA219 |
@@ -282,21 +352,23 @@ Beide Bauteile hängen parallel an denselben zwei Leitungen. Sie werden über ih
 | Taster 2 | GPIO7 | → GND |
 | SIM7080G TX → ESP RX | GPIO18 | UART1 RX |
 | SIM7080G RX ← ESP TX | GPIO17 | UART1 TX |
-| SIM7080G PWRKEY | GPIO16 | Einschalten des Moduls |
+| SIM7080G PWRKEY | GPIO16 | Modul einschalten |
 | SX1278 SCK | GPIO12 | SPI-Takt |
-| SX1278 MOSI | GPIO11 | SPI Daten zum Modul |
-| SX1278 MISO | GPIO13 | SPI Daten vom Modul |
+| SX1278 MOSI | GPIO11 | Daten zum Modul |
+| SX1278 MISO | GPIO13 | Daten vom Modul |
 | SX1278 NSS | GPIO10 | Chip-Select |
 | SX1278 RST | GPIO14 | Reset |
-| SX1278 DIO0 | GPIO15 | Interrupt „Paket empfangen“ |
-| SX1278 DIO1 | GPIO21 | optional, für FSK-Modus |
-| Akkuspannung | GPIO1 | Spannungsteiler 100 kΩ / 100 kΩ |
+| SX1278 DIO0 | GPIO15 | Interrupt: Paket empfangen / CAD fertig |
+| SX1278 DIO1 | GPIO21 | Interrupt: CAD hat Signal erkannt |
+| Akkuspannung | GPIO1 | Spannungsteiler |
 
-**Nicht verwenden beim S3:** GPIO0, 3, 45, 46 (Strapping), GPIO19/20 (USB), GPIO26–32 (Flash), bei Boards mit Octal-PSRAM zusätzlich GPIO35–37.
+**Nicht verwenden beim S3:** GPIO0, 3, 45, 46 (Strapping), GPIO19/20 (USB), GPIO26–32 (Flash), bei Octal-PSRAM zusätzlich GPIO35–37.
 
-> Diese Belegung wird final festgelegt, sobald das konkrete S3-Board feststeht.
+> Beim LilyGO T-SIM7080G-S3 sind Modem und Energieverwaltung fest verdrahtet. Dann gilt dessen Pinbelegung, und nur Display, Motor, LED, Taster und SX1278 werden neu zugeordnet.
 
-### 4.4 Funksendeeinheit (Pi Zero 2 W ↔ SX1278)
+### 4.4 Funksendeeinheit (Raspberry Pi ↔ SX1278)
+
+Gilt für Pi 4 und Pi Zero 2 W gleich.
 
 | SX1278 | Pi-GPIO | Physischer Pin |
 |---|---|---|
@@ -309,64 +381,122 @@ Beide Bauteile hängen parallel an denselben zwei Leitungen. Sie werden über ih
 | RST | GPIO25 | 22 |
 | DIO0 | GPIO24 | 18 |
 
-SPI muss vorher mit `sudo raspi-config` → *Interface Options* → *SPI* aktiviert werden.
+SPI aktivieren: `sudo raspi-config` → *Interface Options* → *SPI* → *Yes*, danach neu starten. Prüfen mit `ls /dev/spidev*`.
 
-> **Wichtig:** Das SX1278 **nie ohne Antenne senden lassen**. Die reflektierte Leistung kann die Sendestufe zerstören.
+> **Das SX1278 nie ohne Antenne senden lassen.** Die reflektierte Leistung kann die Sendestufe zerstören.
 
 ---
 
-## 5. Stromversorgung
+## 5. Stromversorgung und Akkulaufzeit
+
+### 5.1 Aufbau
 
 ```
-USB-C ──► TP4056 ──► LiPo 3,7 V ──┬──► LDO 3,3 V ──► ESP32, OLED, SX1278, LED, Motor
-                                  │
-                                  └──► SIM7080G (direkt, 3,0–4,3 V)
+USB-C ──► TP4056 ──► LiPo 3,7 V ──[Schalter]──┬──► LDO 3,3 V ──► ESP32, OLED, SX1278, LED, INA219
+                                               │
+                                               ├──► SIM7080G (3,0–4,3 V, + Elko 470 µF)
+                                               │
+                                               └──► Spannungsteiler → ADC
 ```
 
-**Warum so?**
+**Warum ein eigener LDO?**
+Der Regler auf ESP32-Entwicklungsboards (meist AMS1117) braucht ca. 1,1 V mehr am Eingang, als er ausgibt. Aus 3,7 V Akkuspannung kämen nur etwa 2,6 V heraus, zu wenig für den ESP32. Außerdem zieht er im Leerlauf mehrere Milliampere.
 
-- **ESP32-Boards** haben meist einen 5-V-Eingang mit eingebautem Spannungsregler. Der braucht ca. 1 V mehr Eingangsspannung als Ausgang. Ein LiPo liefert aber nur 3,0–4,2 V. Deshalb wird für den Akkubetrieb ein **LDO-Regler mit geringem Spannungsabfall** (z. B. MCP1700-3302 oder HT7333) direkt auf den 3V3-Pin gelegt. Alternativ ein ESP32-Board, das Akkuanschluss und Lader schon eingebaut hat.
-- **Das Mobilfunkmodul** zieht beim Senden kurze Stromspitzen. Es wird deshalb direkt aus dem Akku versorgt, nicht über den kleinen 3,3-V-Regler. Ein Elko (z. B. 470 µF) nahe am Modul fängt die Spitzen ab. Wie das Waveshare-Board genau versorgt wird, steht im Waveshare-Wiki und muss vor dem Anschließen geprüft werden.
-- **Akkustand:** Ein Spannungsteiler aus zwei 100-kΩ-Widerständen halbiert die Akkuspannung (max. 4,2 V → 2,1 V), damit der ADC des ESP32 sie messen kann.
-
-### 5.1 Stromsparen
-
-Der größte Verbraucher ist das Warten auf Nachrichten. Es gibt einen Zielkonflikt:
-
-| Modus | Verhalten | Verbrauch | Verzögerung |
+| Regler | Spannungsabfall | Eigenverbrauch | max. Strom |
 |---|---|---|---|
-| Dauerhaft verbunden | MQTT-Verbindung offen, Modem aktiv | hoch | sofort |
-| **eDRX** | Modem hört nur in festen Abständen ins Netz (z. B. alle 20 s) | mittel | bis zur Länge des Zyklus |
-| PSM | Modem schläft lange, ist nicht erreichbar | sehr niedrig | ungeeignet für Pager |
+| AMS1117 (auf Dev-Boards) | ca. 1,1 V | ca. 5 mA | 1 A |
+| HT7333 | ca. 0,1 V | ca. 4 µA | 250 mA |
+| MCP1700-3302 | ca. 0,18 V | ca. 1,6 µA | 250 mA |
 
-**Plan:** eDRX mit kurzem Zyklus. Der ESP32 schläft (Light Sleep), bis das Modem oder das SX1278 per Interrupt eine Nachricht meldet oder ein Taster gedrückt wird.
+Die Werte sind Richtwerte aus den Datenblättern. Der LDO speist direkt den 3V3-Pin. Der USB-Anschluss des Boards darf dann nicht gleichzeitig angeschlossen sein, oder es muss eine Diode dazwischen. Beim LilyGO-Board entfällt das Thema, die PMU übernimmt die Versorgung.
 
-**Laufzeit berechnen:**
+**Warum das Mobilfunkmodul direkt am Akku?**
+Beim Senden zieht es kurze Stromspitzen von mehreren hundert Milliampere. Über den kleinen LDO würde die Spannung einbrechen und der ESP32 neu starten. Ein Elko mit 470 µF nahe am Modul puffert die Spitzen.
+
+### 5.2 Strombudget
+
+Richtwerte aus Datenblättern, **müssen mit dem INA219 nachgemessen werden.**
+
+| Bauteil | aktiv | Ruhe / Schlaf |
+|---|---|---|
+| ESP32-C3 / S3 | 20–80 mA (WLAN aus) | Light Sleep ca. 0,1–0,3 mA |
+| OLED | 10–20 mA | aus: unter 0,01 mA |
+| SX1278 | Empfang 10–12 mA | Schlaf unter 0,001 mA |
+| SIM7080G | Senden kurzzeitig mehrere 100 mA | eDRX im Mittel ca. 0,5–2 mA (netzabhängig) |
+| Motor | 85 mA | 0 |
+| LED | 6 mA | 0 |
+| LDO (MCP1700) | – | 0,002 mA |
+| Spannungsteiler | – | 0,021 mA |
+
+**Rechenbeispiel Bereitschaft:**
+
+| Verbraucher | Durchschnitt |
+|---|---|
+| ESP32 Light Sleep | 0,2 mA |
+| SIM7080G mit eDRX | 1,0 mA |
+| SX1278 getaktet (5 % Empfang, siehe 8.3) | 0,6 mA |
+| Rest (Teiler, LDO, Leckströme) | 0,1 mA |
+| **Summe** | **ca. 1,9 mA** |
 
 ```
-Laufzeit [h] = Akkukapazität [mAh] / Durchschnittsstrom [mA]
+Laufzeit [h] = Akkukapazität [mAh] × 0,8 / Durchschnittsstrom [mA]
+             = 1000 × 0,8 / 1,9 ≈ 420 h ≈ 17 Tage
 ```
 
-Den Durchschnittsstrom misst man mit dem INA219 in jedem Zustand. Die Zahlen werden hier nachgetragen, sobald sie gemessen sind.
+Der Faktor 0,8 berücksichtigt, dass der Akku nicht ganz leer gefahren wird und altert.
+
+**Zum Vergleich ohne Taktung des SX1278:**
+Ein Dauerempfang mit 11 mA kommt allein schon auf ca. 1000 × 0,8 / 11 ≈ 73 h ≈ **3 Tage**. Der getaktete Empfang ist deshalb Pflicht.
+
+Alarme und Display-Nutzung kommen dazu. Ein Alarm mit 10 s Vibration kostet etwa 85 mA × 10 s ≈ 0,24 mAh, also kaum etwas.
+
+### 5.3 Schlafmodi
+
+| Modus | Was läuft | Aufwachen durch |
+|---|---|---|
+| Aktiv | alles | – |
+| Light Sleep | RAM bleibt erhalten, CPU steht | GPIO-Interrupt (Modem-Ring, SX1278 DIO, Taster), Timer |
+| Deep Sleep | nur RTC, RAM geht verloren | Timer, bestimmte GPIOs |
+
+Der Pager nutzt **Light Sleep**, weil er bei einer Nachricht sofort reagieren muss und die MQTT-Sitzung im RAM liegen bleibt.
+
+### 5.4 Mobilfunk-Stromsparmodi
+
+| Modus | Verhalten | Erreichbarkeit | Eignung |
+|---|---|---|---|
+| Verbunden (ohne Sparmodus) | Modem hört dauernd | sofort | zu hoher Verbrauch |
+| **eDRX** | Modem hört in festen Abständen ins Netz | Verzögerung bis Zykluslänge | **gewählt** |
+| PSM | Modem schläft Stunden, nicht erreichbar | erst beim nächsten Aufwachen | ungeeignet |
+
+Geplanter eDRX-Zyklus: **20,48 s**. Eine Nachricht kommt also spätestens etwa 20 s nach dem Absenden an. Den tatsächlichen Wert legt das Netz fest, der Pager kann ihn nur anfragen.
 
 ---
 
 ## 6. Software-Architektur
 
-### 6.1 Pager-Firmware (ESP32)
+### 6.1 Pager-Firmware
 
-**Umgebung:** PlatformIO oder Arduino IDE, Framework Arduino.
-
-**Bibliotheken:**
+**Umgebung:** PlatformIO, Framework Arduino (siehe `firmware/platformio.ini`).
 
 | Bibliothek | Zweck |
 |---|---|
-| `Adafruit_SSD1306` + `Adafruit_GFX` | Display |
+| `Adafruit_SSD1306`, `Adafruit_GFX` | Display |
 | `Adafruit_INA219` | Strommessung (nur Entwicklung) |
-| `TinyGSM` | Steuerung des SIM7080G |
-| `PubSubClient` oder `ArduinoMqttClient` | MQTT |
-| `RadioLib` | SX1278 (enthält auch einen POCSAG-Client) |
+| `TinyGSM` | SIM7080G steuern |
+| `PubSubClient` | MQTT |
+| `RadioLib` | SX1278, LoRa/FSK, POCSAG |
 | `ArduinoJson` | Nachrichten lesen und schreiben |
+
+**Dateien:**
+
+| Datei | Inhalt |
+|---|---|
+| `main.cpp` | Pinbelegung, Zustandsautomat, Taster |
+| `display.cpp` | Ausgabe auf dem OLED |
+| `alarm.cpp` | Motor- und LED-Muster |
+| `lte.cpp` | Modem, Netz, MQTT über TLS |
+| `radio.cpp` | SX1278, getakteter Empfang |
+| `include/secrets.h` | Zugangsdaten (nicht im Repository, Vorlage: `secrets.example.h`) |
 
 **Zustandsautomat:**
 
@@ -375,66 +505,82 @@ stateDiagram-v2
     [*] --> Start
     Start --> Verbinden: Hardware initialisiert
     Verbinden --> Bereit: LTE + MQTT verbunden
-    Verbinden --> Bereit: nur Funk (kein Netz)
-    Bereit --> Schlaf: keine Aktivität
+    Verbinden --> Bereit: Zeitüberschreitung 120 s (nur Funk)
+    Bereit --> Schlaf: 30 s keine Aktivität
     Schlaf --> Bereit: Interrupt (Modem, Funk, Taster)
     Bereit --> Alarm: neue Nachricht
     Alarm --> Anzeige: Taster 1 (quittiert)
-    Alarm --> Anzeige: Zeitüberschreitung
+    Alarm --> Anzeige: 60 s ohne Reaktion
     Anzeige --> Bereit: Display aus
 ```
 
 **Ablauf beim Empfang:**
 
 1. Nachricht kommt über LTE (MQTT) oder Funk (SX1278).
-2. Nachrichten-ID prüfen. Schon bekannt → verwerfen (Doppel über den anderen Weg).
-3. Nachricht in einem Ringspeicher ablegen (z. B. die letzten 10).
-4. Alarm: Vibrationsmuster, LED blinkt, Text auf dem Display, Empfangsweg anzeigen.
+2. `msg_id` mit den letzten 20 gespeicherten IDs vergleichen. Bekannt → verwerfen.
+3. Nachricht im Ringspeicher ablegen (letzte 10 Nachrichten, zusätzlich im Flash, damit sie einen Neustart überstehen).
+4. Alarm: Vibrationsmuster nach Priorität, LED blinkt, Text und Weg („LTE“ / „FUNK“) im Display.
 5. Taster 1 → Alarm stoppen, Quittung per MQTT senden.
-6. Kein LTE verfügbar → Quittung zwischenspeichern und später senden.
+6. Kein LTE → Quittung in einer Warteschlange speichern und senden, sobald LTE wieder da ist.
+
+| Priorität | Vibrationsmuster | Dauer |
+|---|---|---|
+| `normal` | 2 × kurz | einmalig |
+| `hoch` | 500 ms an / 500 ms aus | bis zur Quittung, max. 60 s |
 
 **Verbindungsüberwachung:**
-- MQTT-Keep-Alive und automatische Neuverbindung.
-- Zeigt im Display, ob LTE verbunden ist.
-- Sendet regelmäßig einen Status (Akkustand, Signalstärke) an den Server.
+- MQTT-Keep-Alive 300 s, angepasst an eDRX.
+- Bei Verbindungsverlust neu verbinden mit wachsendem Abstand (5 s, 10 s, 20 s … bis 5 min).
+- Alle 30 min Status an `pager/<id>/status` (Akku, Signal, Weg).
+- Zeigt im Display ein Symbol für LTE verbunden / getrennt.
 
 ### 6.2 Server (Raspberry Pi 4)
 
-**Betriebssystem:** Raspberry Pi OS Lite (64 Bit).
+**Betriebssystem:** Raspberry Pi OS Lite, 64 Bit.
 
-| Dienst | Aufgabe |
+**Website-Funktionen:**
+
+| Seite | Funktion |
 |---|---|
-| `mosquitto` | MQTT-Broker, Port 8883 (TLS) |
-| Website-Backend (z. B. Python mit Flask) | Login, Nachrichten senden, Verlauf, Quittungen |
-| `nginx` | HTTPS für die Website, Weiterleitung an das Backend |
-| `wireguard` | VPN-Server für die Funksendeeinheit |
-| SQLite | Speichert Benutzer, Nachrichten und Quittungen |
+| Login | Benutzername und Passwort (gespeichert als Hash, z. B. bcrypt) |
+| Senden | Empfänger-Pager, Priorität, Text (max. 160 Zeichen) |
+| Verlauf | gesendete Nachrichten mit Status: gesendet / zugestellt / quittiert |
+| Geräte | letzter Status jedes Pagers (Akku, Signal, zuletzt gesehen) |
 
-**Erreichbarkeit aus dem Internet:** Der Pager muss den Broker über das Mobilfunknetz erreichen. Dafür braucht der Router eine **Portweiterleitung** für 8883 (MQTT), 443 (Website) und 51820/UDP (WireGuard) sowie einen **DynDNS-Namen**, falls sich die IP-Adresse ändert.
+Das Backend ist selbst ein MQTT-Client: Es sendet auf `pager/<id>/alarm` und hört auf `pager/+/ack` und `pager/+/status`, um die Datenbank zu aktualisieren.
 
-### 6.3 Funksendeeinheit (Pi Zero 2 W)
+**Erreichbarkeit aus dem Internet:**
+- **Portweiterleitung** am Router: 8883/TCP (MQTT) und 443/TCP (Website), bei Variante B zusätzlich 51820/UDP.
+- **DynDNS-Name**, weil sich die öffentliche IP des Heimanschlusses ändern kann.
+- Manche Anschlüsse (DS-Lite, Glasfaser mit CGNAT) haben keine eigene öffentliche IPv4-Adresse. Dann funktioniert die Portweiterleitung nicht, und Variante C (VPS) wird nötig. **Vorher beim eigenen Anschluss prüfen.**
 
-Ein kleiner Dienst (z. B. Python oder C++ mit RadioLib):
+### 6.3 Funksendeeinheit
 
-1. Baut beim Start die WireGuard-Verbindung zum Pi 4 auf.
-2. Verbindet sich mit Mosquitto über die VPN-Adresse und abonniert `pager/+/alarm`.
-3. Kodiert jede Nachricht (ID + Text) und sendet sie über das SX1278.
-4. Meldet seinen Status an `sender/status`.
+Dienst `sender/sender.py` (Python):
 
-> Einfachere Alternative: Ein zweiter ESP32 mit SX1278 hängt per USB am Pi Zero und übernimmt das Senden. Dann läuft auf beiden Seiten dieselbe RadioLib-Arduino-Version.
+1. Verbindet sich mit dem Broker (lokal oder über WireGuard).
+2. Abonniert `pager/+/alarm` mit QoS 1.
+3. Kürzt den Text auf die Funk-Nutzlast (siehe [Abschnitt 8.2](#82-funkpaket)).
+4. Sendet mit langer Präambel, damit der getaktete Empfänger sie erwischt.
+5. Prüft vor jedem Senden die Duty-Cycle-Grenze.
+6. Meldet sich alle 5 min auf `sender/status`.
+
+Läuft als systemd-Dienst, damit er nach einem Neustart automatisch startet.
+
+> **Einfachere Alternative:** Ein ESP32 mit SX1278 hängt per USB am Pi und übernimmt das Funken. Der Pi schickt ihm die Nachrichten über die serielle Schnittstelle. Dann läuft auf Sender und Pager dieselbe RadioLib-Version, was Fehler durch unterschiedliche Einstellungen vermeidet.
 
 ---
 
 ## 7. MQTT-Themen und Nachrichtenformat
 
-| Thema | Richtung | Inhalt |
-|---|---|---|
-| `pager/<id>/alarm` | Server → Pager, Sender | neue Nachricht |
-| `pager/<id>/ack` | Pager → Server | Quittung |
-| `pager/<id>/status` | Pager → Server | Akku, Signal, Verbindung |
-| `sender/status` | Sender → Server | Status der Funksendeeinheit |
+| Thema | Richtung | QoS | Retain | Inhalt |
+|---|---|---|---|---|
+| `pager/<id>/alarm` | Server → Pager, Sender | 1 | nein | neue Nachricht |
+| `pager/<id>/ack` | Pager → Server | 1 | nein | Quittung |
+| `pager/<id>/status` | Pager → Server | 0 | ja | Akku, Signal, Weg |
+| `sender/status` | Sender → Server | 0 | ja | Status der Funksendeeinheit |
 
-**Beispiel Nachricht** (`pager/p01/alarm`, QoS 1):
+**Nachricht** (`pager/p01/alarm`):
 
 ```json
 {
@@ -445,221 +591,413 @@ Ein kleiner Dienst (z. B. Python oder C++ mit RadioLib):
 }
 ```
 
-**Beispiel Quittung** (`pager/p01/ack`):
+**Quittung** (`pager/p01/ack`):
 
 ```json
 {
   "msg_id": "20261221-0001",
   "via": "lte",
+  "received_at": "2026-12-21T02:40:05+01:00",
   "acked_at": "2026-12-21T02:40:12+01:00"
 }
 ```
 
-- **QoS 1:** Der Broker wiederholt die Nachricht, bis der Empfänger sie bestätigt.
-- **Persistente Sitzung** (`clean session = false`): Nachrichten, die ankommen, während der Pager kurz offline ist, werden nachgeliefert.
-- **Funk:** Über 433 MHz wird nur `msg_id` + gekürzter Text übertragen, weil Funkpakete klein sein müssen.
+**Status** (`pager/p01/status`):
+
+```json
+{
+  "battery_v": 3.92,
+  "battery_pct": 78,
+  "rssi": -85,
+  "lte": true,
+  "fw": "0.1.0"
+}
+```
+
+**Begriffe:**
+- **QoS 1:** Der Broker wiederholt die Nachricht, bis der Empfänger den Empfang bestätigt. Doppelte Zustellung ist möglich, deshalb die Prüfung der `msg_id`.
+- **Persistente Sitzung** (`clean session = false`): Der Broker merkt sich Nachrichten für den Pager, solange dieser offline ist, und liefert sie nach.
+- **Retain:** Der Broker speichert die letzte Nachricht des Themas und gibt sie jedem neuen Abonnenten sofort. Sinnvoll für Status, nicht für Alarme.
 
 ---
 
-## 8. Sicherheit
+## 8. Funkweg im Detail
+
+### 8.1 Protokoll
+
+| | LoRa | FSK / POCSAG |
+|---|---|---|
+| Empfindlichkeit | sehr hoch | mittel |
+| Reichweite bei 10 mW | größer | kleiner |
+| Datenrate | niedrig | höher |
+| Getakteter Empfang | einfach über CAD | aufwendiger |
+| Bezug zu echten Pagern | keiner | POCSAG ist das klassische Pager-Protokoll |
+
+**Vorschlag:** LoRa für den Anfang, weil Reichweite und Stromsparen wichtiger sind. POCSAG später als Experiment möglich, RadioLib unterstützt beides.
+
+**Vorgeschlagene LoRa-Einstellungen** (auf Sender und Pager identisch):
+
+| Parameter | Wert |
+|---|---|
+| Frequenz | 434,0 MHz (innerhalb 433,05–434,79 MHz) |
+| Bandbreite | 125 kHz |
+| Spreading Factor | 9 |
+| Coding Rate | 4/5 |
+| Sync Word | eigener Wert, z. B. 0x12 |
+| Sendeleistung | so eingestellt, dass 10 mW ERP mit Antenne nicht überschritten werden |
+
+### 8.2 Funkpaket
+
+| Feld | Größe | Inhalt |
+|---|---|---|
+| Kennung | 1 Byte | Protokollversion |
+| Pager-ID | 1 Byte | Empfänger |
+| `msg_id` | 4 Byte | fortlaufende Nummer |
+| Priorität | 1 Byte | 0 = normal, 1 = hoch |
+| Text | max. 64 Byte | gekürzt, UTF-8 |
+| Prüfsumme | – | CRC macht das SX1278 selbst |
+
+Längerer Text kommt nur über LTE vollständig an. Über Funk erscheint er gekürzt mit „…“.
+
+### 8.3 Getakteter Empfang
+
+Damit das SX1278 nicht dauernd 11 mA zieht:
+
+```
+Pager:   [Schlaf ~ 2 s] [CAD ~ 0,1 s] [Schlaf ~ 2 s] [CAD] ...
+Sender:  [—————— Präambel > 2,1 s ——————][Daten]
+```
+
+1. Der Pager weckt das SX1278 etwa alle 2 s und führt eine **Kanalprüfung (CAD)** durch. Das dauert nur Millisekunden bis rund 100 ms.
+2. Findet CAD eine Präambel, bleibt das Modul im Empfang, bis das Paket da ist.
+3. Der Sender schickt eine **Präambel, die länger ist als die Schlafpause**. So trifft jede Kanalprüfung des Pagers mindestens einmal auf sie.
+
+Ergebnis: Empfangsanteil ca. 5 %, also durchschnittlich ca. 0,6 mA statt 11 mA. Nachteil: bis zu 2 s mehr Verzögerung und eine längere Sendedauer, die gegen die Duty-Cycle-Grenze zählt.
+
+### 8.4 Reichweite
+
+Bei 10 mW ERP auf 433 MHz, abhängig von Gelände, Bebauung und Antennenhöhe:
+
+| Umgebung | grobe Erwartung mit LoRa SF9 |
+|---|---|
+| Innerhalb eines Hauses | sicher |
+| Dichte Bebauung | einige hundert Meter |
+| Freie Sicht, Sender erhöht | ein bis wenige Kilometer |
+
+Das sind Erfahrungswerte, keine Zusage. Die tatsächliche Reichweite in Phase 4 messen (Pager mitnehmen, Empfang protokollieren).
+
+---
+
+## 9. Sicherheit
 
 | Maßnahme | Wo | Warum |
 |---|---|---|
-| TLS (Port 8883) | Mosquitto | Nachrichten sind im Internet verschlüsselt |
-| Benutzername + Passwort | Mosquitto (`password_file`) | Nur eigene Geräte dürfen verbinden |
-| ACL (Zugriffsliste) | Mosquitto (`acl_file`) | Jeder Pager darf nur seine eigenen Themen lesen und schreiben |
-| HTTPS + Login | Website | Nur berechtigte Personen können Nachrichten senden |
-| WireGuard-VPN | Pi 4 ↔ Pi Zero | Funksender hängt nicht offen im Internet |
-| Updates | alle Pis | `sudo apt update && sudo apt upgrade` regelmäßig |
-| Keine Zugangsdaten im Repository | GitHub | Passwörter in `secrets.h` / `.env`, beide in `.gitignore` |
+| TLS 1.2+ | Mosquitto, Port 8883 | verschlüsselt alle Nachrichten im Internet |
+| Benutzername + Passwort | Mosquitto `password_file` | nur eigene Geräte dürfen verbinden |
+| ACL | Mosquitto `acl_file` | jedes Gerät darf nur seine Themen lesen/schreiben |
+| HTTPS + Login | Nginx + Backend | nur berechtigte Personen senden Nachrichten |
+| Passwort-Hashing | Backend | Klartextpasswörter liegen nirgends |
+| WireGuard | Pi 4 ↔ Pi Zero (Variante B) | Sender hängt nicht offen im Internet |
+| Firewall | Pi 4 (`ufw`) | nur 443, 8883 und ggf. 51820 offen |
+| Updates | alle Pis | `sudo apt update && sudo apt full-upgrade` regelmäßig |
+| Keine Geheimnisse im Repository | GitHub | `secrets.h`, `.env`, Schlüssel und `passwd` stehen in `.gitignore` |
 
-**Zertifikat:** Entweder Let's Encrypt (braucht einen Domainnamen) oder eine eigene kleine CA. Bei einer eigenen CA muss das CA-Zertifikat in die Pager-Firmware eingebaut werden.
+**Hinweis Funk:** Die 433-MHz-Pakete sind unverschlüsselt. Wer in der Nähe ist und die Einstellungen kennt, kann mitlesen. Nichts Vertrauliches über Funk schicken, oder den Text später mit AES verschlüsseln (das SX1278 hat keine eingebaute Verschlüsselung, das muss die Software tun).
 
-**Beispiel `mosquitto.conf`:**
+### 9.1 Eigene Zertifizierungsstelle (CA) erstellen
 
-```conf
-listener 8883
-cafile   /etc/mosquitto/certs/ca.crt
-certfile /etc/mosquitto/certs/server.crt
-keyfile  /etc/mosquitto/certs/server.key
-tls_version tlsv1.2
+```bash
+# CA (10 Jahre gültig)
+openssl genrsa -out ca.key 4096
+openssl req -x509 -new -key ca.key -days 3650 -out ca.crt -subj "/CN=Pager-CA"
 
-allow_anonymous false
-password_file /etc/mosquitto/passwd
-acl_file      /etc/mosquitto/acl
+# Server-Zertifikat für den DynDNS-Namen
+openssl genrsa -out server.key 2048
+openssl req -new -key server.key -out server.csr -subj "/CN=pager.example.dyndns.org"
+openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out server.crt -days 825 \
+  -extfile <(printf "subjectAltName=DNS:pager.example.dyndns.org")
 
-persistence true
+sudo cp ca.crt server.crt server.key /etc/mosquitto/certs/
+sudo chown mosquitto: /etc/mosquitto/certs/server.key
 ```
 
-**Beispiel `acl`:**
+`ca.crt` kommt in `secrets.h` (Pager) und auf die Funksendeeinheit. `ca.key` sicher aufbewahren, **nie** ins Repository.
 
-```conf
-user web
-topic write pager/+/alarm
-topic read  pager/+/ack
-topic read  pager/+/status
+### 9.2 Benutzer anlegen
 
-user p01
-topic read  pager/p01/alarm
-topic write pager/p01/ack
-topic write pager/p01/status
-
-user sender
-topic read  pager/+/alarm
-topic write sender/status
+```bash
+sudo mosquitto_passwd -c /etc/mosquitto/passwd web   # -c nur beim ersten Mal
+sudo mosquitto_passwd /etc/mosquitto/passwd p01
+sudo mosquitto_passwd /etc/mosquitto/passwd sender
+sudo cp server/mosquitto/acl.example /etc/mosquitto/acl
+sudo systemctl restart mosquitto
 ```
 
 ---
 
-## 9. Aufbau Schritt für Schritt
+## 10. Aufbau Schritt für Schritt
 
-Jede Phase endet mit einem **Test**. Erst wenn er klappt, geht es weiter.
+Jede Phase endet mit einem **Test**. Erst wenn er bestanden ist, geht es weiter.
 
 ### Phase 1 – Steckbrett mit WLAN
 
-Ziel: Grundfunktionen des Pagers, Nachrichten zunächst über WLAN.
+**Ziel:** Grundfunktionen des Pagers, Nachrichten über WLAN.
 
-1. ESP32 auf das Steckbrett stecken, per USB an den PC.
-2. Testprogramm „Blink“ aufspielen → Board und Toolchain funktionieren.
-3. LED mit 220 Ω an GPIO7 → blinkt.
-4. Taster an GPIO1 und GPIO3 → Druck wird im seriellen Monitor angezeigt.
-5. OLED an I2C → I2C-Scanner findet 0x3C, Text erscheint.
-6. Motor-Treiber aufbauen (Transistor, 1 kΩ, Diode) → Motor vibriert auf Befehl.
-7. Mosquitto auf dem Pi 4 installieren, zunächst nur im Heimnetz.
-8. ESP32 per WLAN mit dem Broker verbinden, `pager/p01/alarm` abonnieren.
-9. Nachricht mit `mosquitto_pub` senden.
+1. ESP32-C3 auf das Steckbrett, per USB an den PC.
+2. In `firmware/` das Projekt mit PlatformIO öffnen, `secrets.example.h` nach `secrets.h` kopieren und WLAN eintragen.
+3. LED an GPIO7 → in `alarm.cpp` testweise blinken lassen.
+4. Taster an GPIO1 und GPIO3 → Druck im seriellen Monitor (`pio device monitor`) ausgeben.
+5. OLED an I2C → I2C-Scanner muss `0x3C` finden, dann Text anzeigen.
+6. Motor-Treiber aufbauen → Motor vibriert auf Befehl. Vorher mit dem Multimeter prüfen: Diode richtig herum, Transistor-Beine richtig.
+7. Auf dem Pi 4 Mosquitto installieren, zunächst ohne TLS nur im Heimnetz:
+   ```bash
+   sudo apt install mosquitto mosquitto-clients
+   ```
+8. ESP32 per WLAN verbinden und `pager/p01/alarm` abonnieren.
+9. Testnachricht vom Pi senden:
+   ```bash
+   mosquitto_pub -h localhost -t pager/p01/alarm -q 1 \
+     -m '{"msg_id":"t1","prio":"hoch","text":"Hallo Pager"}'
+   ```
+10. Quittung mitlesen:
+    ```bash
+    mosquitto_sub -h localhost -t 'pager/+/ack' -v
+    ```
 
-**Test:** Nachricht vom PC → Pager vibriert, LED blinkt, Text im Display, Taster 1 schickt Quittung.
+**Test bestanden, wenn:** Nachricht → Pager vibriert, LED blinkt, Text im Display. Taster 1 stoppt den Alarm, und `mosquitto_sub` zeigt die Quittung. Dieselbe `msg_id` zweimal senden → nur ein Alarm.
 
 ### Phase 2 – Akku und Messung
 
-Ziel: Pager läuft ohne Kabel, Verbrauch ist bekannt.
+**Ziel:** Pager läuft ohne Kabel, Verbrauch ist gemessen.
 
-1. TP4056 mit LiPo verbinden, Laden über USB-C testen (LED am Modul).
-2. LDO zwischen Akku und 3V3 einbauen.
-3. INA219 in die Plusleitung des Akkus schalten.
-4. Strom in jedem Zustand messen: Schlaf, Bereit, Alarm.
-5. Spannungsteiler für den Akkustand, Anzeige im Display.
-6. Schlafmodus programmieren, Taster als Weckquelle.
+1. TP4056 mit dem LiPo verbinden. Beim Laden leuchtet die rote LED, wenn er voll ist die blaue/grüne.
+2. LDO zwischen Akku (über Schalter) und 3V3 einbauen. **USB des ESP32-Boards dabei nicht gleichzeitig anstecken.**
+3. Spannungsteiler an GPIO0, Akkuspannung im Display anzeigen. Mit dem Multimeter vergleichen und die Abweichung in der Software korrigieren.
+4. INA219 in die Plusleitung zwischen Schalter und Verbrauchern.
+5. Strom messen und in die Tabelle in [Abschnitt 5.2](#52-strombudget) eintragen: Bereit, Light Sleep, Display an, Alarm.
+6. Light Sleep programmieren, Taster 1 als Weckquelle.
 
-**Test:** Pager läuft eine definierte Zeit auf Akku. Gemessene Laufzeit stimmt grob mit der berechneten überein.
+**Test bestanden, wenn:** Pager läuft 24 h auf Akku, empfängt dabei Nachrichten über WLAN, und der gemessene Verbrauch passt zur berechneten Laufzeit (±30 %).
+
+### Entscheidung vor Phase 3
+
+- [ ] LilyGO T-SIM7080G-S3 oder Einzelbauteile (ESP32-S3 + Waveshare-Board)?
+- [ ] Hat der Internetanschluss eine öffentliche IPv4-Adresse, oder wird ein VPS nötig?
 
 ### Phase 3 – Mobilfunk
 
-Ziel: Nachrichten kommen ohne WLAN an.
+**Ziel:** Nachrichten kommen ohne WLAN an, Website ist fertig.
 
-1. SIM aktivieren (1NCE-Portal).
-2. SIM7080G per UART an den ESP32, Antenne anschrauben.
-3. Mit AT-Befehlen testen: `AT`, `AT+CPIN?` (SIM erkannt), `AT+CSQ` (Signal), `AT+CGATT?` (im Netz).
-4. TLS-Zertifikat und Zugangsdaten auf dem Broker einrichten.
-5. Portweiterleitung und DynDNS am Router.
-6. TinyGSM + MQTT über TLS in der Firmware.
-7. eDRX einstellen und Stromverbrauch erneut messen.
-8. Website auf dem Pi 4 aufsetzen (Login, Nachricht senden, Quittungsliste).
+1. SIM im 1NCE-Portal aktivieren.
+2. Modem anschließen (UART, PWRKEY, Versorgung laut Wiki bzw. LilyGO-Doku), Antennen anschrauben.
+3. AT-Befehle über eine Durchreiche im ESP32 testen:
 
-**Test:** WLAN am Pager aus. Nachricht über die Website → kommt per LTE an, Quittung erscheint auf der Website.
+   | Befehl | Erwartete Antwort | Bedeutung |
+   |---|---|---|
+   | `AT` | `OK` | Modem antwortet |
+   | `AT+CPIN?` | `+CPIN: READY` | SIM erkannt |
+   | `AT+CNMP=38` | `OK` | nur LTE |
+   | `AT+CMNB=1` | `OK` | nur LTE-M (Cat-M) |
+   | `AT+CGDCONT=1,"IP","iot.1nce.net"` | `OK` | APN setzen |
+   | `AT+CSQ` | `+CSQ: <10–31>,99` | Signalstärke, 99 = kein Signal |
+   | `AT+CGATT?` | `+CGATT: 1` | im Netz angemeldet |
+   | `AT+CPSI?` | `LTE CAT-M1,Online,…` | Netzdetails |
+   | `AT+CEDRXS=1,4,"0010"` | `OK` | eDRX 20,48 s anfragen |
 
-### Phase 4 – 433-MHz-Funk (Zusatzweg)
+4. Auf dem Pi 4: TLS-Zertifikate ([9.1](#91-eigene-zertifizierungsstelle-ca-erstellen)), Benutzer ([9.2](#92-benutzer-anlegen)), `server/mosquitto/mosquitto.conf` nach `/etc/mosquitto/conf.d/pager.conf`.
+5. Portweiterleitung 8883 und DynDNS am Router einrichten.
+6. Von außen testen (z. B. vom Handy-Hotspot aus):
+   ```bash
+   mosquitto_sub --cafile ca.crt -h pager.example.dyndns.org -p 8883 \
+     -u web -P '<passwort>' -t 'pager/+/status' -v
+   ```
+7. Firmware: TinyGSM + PubSubClient über TLS, persistente Sitzung, eDRX.
+8. Strom erneut messen, Tabelle aktualisieren.
+9. Website: Nginx + Backend + SQLite, Login, Senden, Verlauf, Geräte.
 
-Ziel: Zweiter, vom Internet unabhängiger Weg.
+**Test bestanden, wenn:** WLAN am Pager aus. Nachricht über die Website → kommt per LTE spätestens nach ca. 25 s an. Quittung erscheint auf der Website. Pager 1 h ohne Netz (z. B. in Alufolie), danach Netz wieder da → verpasste Nachricht wird nachgeliefert.
 
-1. SX1278 an den Pi Zero 2 W, SPI aktivieren.
-2. WireGuard zwischen Pi Zero und Pi 4 einrichten.
-3. Sende-Dienst auf dem Pi Zero: abonniert MQTT, sendet per Funk.
-4. Zweites SX1278 an den Pager (SPI), Empfang mit RadioLib.
-5. Doppelerkennung über `msg_id` in der Pager-Firmware.
-6. Sendeleistung und Sendedauer auf die erlaubten Werte begrenzen (siehe [Abschnitt 10](#10-rechtliches-zum-funk)).
+### Phase 4 – 433-MHz-Funk
 
-**Test:** SIM aus dem Pager entfernen. Nachricht über die Website → kommt per Funk an. Mit SIM: Nachricht erscheint nur einmal, Display zeigt den schnelleren Weg.
+**Ziel:** Zweiter Weg, der ohne Mobilfunk funktioniert.
+
+1. Standort-Variante festlegen ([2.1](#21-standort-der-funksendeeinheit)).
+2. SX1278 an den Pi (SPI aktivieren, [4.4](#44-funksendeeinheit-raspberry-pi--sx1278)), Antenne anschrauben **bevor** gesendet wird.
+3. Bei Variante B: WireGuard zwischen Pi 4 und Pi Zero (`server/wireguard/wg0.example.conf`).
+4. `sender/sender.py` mit Funkansteuerung, Präambel und Duty-Cycle-Prüfung, als systemd-Dienst.
+5. SX1278 an den Pager (SPI), getakteter Empfang mit CAD.
+6. Doppelerkennung über `msg_id` testen.
+7. Reichweite messen: Pager mitnehmen, Empfang und RSSI protokollieren.
+
+**Test bestanden, wenn:** SIM aus dem Pager. Nachricht über die Website → kommt per Funk an, Display zeigt „FUNK“. Mit SIM: Nachricht erscheint genau einmal. Stromverbrauch in Bereitschaft steigt durch das SX1278 um höchstens ca. 1 mA.
 
 ### Phase 5 – Gehäuse und Feinschliff
 
-1. Schaltung von Steckbrett auf Lochraster oder eigene Platine übertragen.
-2. Gehäuse entwerfen (z. B. 3D-Druck) mit Öffnungen für USB-C, Taster, LED und Display.
-3. Antennen im Gehäuse unterbringen, ohne dass Metall sie abschirmt.
+1. Schaltung von Steckbrett auf Lochraster übertragen, später eigene Platine (z. B. mit KiCad).
+2. Gehäuse entwerfen (3D-Druck) mit Öffnungen für USB-C, Taster, LED und Display.
+3. Antennen so legen, dass kein Metall (Akku, Platine) sie abschirmt.
 4. Ein-/Ausschalter in die Akkuleitung.
-5. Langzeittest über mehrere Tage.
+5. Firmware-Version im Display und im Status anzeigen.
+6. Langzeittest: eine Woche im Alltag, alle Nachrichten und Quittungen protokollieren.
+
+**Test bestanden, wenn:** Eine Woche ohne Absturz, alle Nachrichten angekommen, Akkulaufzeit wie berechnet.
 
 ---
 
-## 10. Rechtliches zum Funk
+## 11. Fehlerfälle und Verhalten
 
-- Der 433-MHz-Weg nutzt das **SRD-Band 433,05–434,79 MHz** („Short Range Devices“). Es ist anmeldefrei, aber mit Auflagen:
-  - **Sendeleistung max. 10 mW ERP.**
-  - **Begrenzte Sendedauer** (Duty Cycle). Genaue Werte stehen in der Allgemeinzuteilung der Bundesnetzagentur und müssen vor dem Betrieb geprüft werden.
-- **Es wird nicht auf BOS-Frequenzen** (Feuerwehr, Polizei, Rettungsdienst) **gesendet.** Ohne Zuteilung ist das verboten.
+| Fehler | Was der Pager tut | Was die Website zeigt |
+|---|---|---|
+| Kein Mobilfunknetz | Symbol „kein LTE“, Funk bleibt aktiv, Quittungen werden zwischengespeichert | Nachricht „gesendet“, nicht „zugestellt“ |
+| Server nicht erreichbar | Neuverbindung mit wachsendem Abstand | – (Server aus) |
+| Funksendeeinheit aus | merkt nichts, LTE funktioniert weiter | Warnung: `sender/status` veraltet |
+| Akku unter 3,4 V | Warnung im Display, Status an Server | Akku-Warnung beim Gerät |
+| Akku unter 3,2 V | Modem aus, nur noch Funk, Display „Akku leer“ | Gerät „zuletzt gesehen“ veraltet |
+| Doppelte Nachricht | verworfen | – |
+| Nachricht zu lang für Funk | Funk zeigt gekürzt, LTE vollständig | – |
+| Neustart des Pagers | letzte Nachrichten aus dem Flash, Broker liefert Verpasstes nach | – |
+
+---
+
+## 12. Rechtliches zum Funk
+
+- Der Funkweg nutzt das **SRD-Band 433,05–434,79 MHz** (Short Range Devices). Es ist anmeldefrei, aber mit Auflagen. Laut ERC-Empfehlung 70-03, Anhang 1 gelten unter anderem:
+
+  | Bereich | max. Leistung | Duty Cycle |
+  |---|---|---|
+  | 433,05–434,79 MHz | 10 mW ERP | max. 10 % |
+  | 434,04–434,79 MHz | 10 mW ERP | bis 100 %, nur mit max. 25 kHz Bandbreite |
+
+  Vor dem Betrieb mit der aktuellen **Allgemeinzuteilung der Bundesnetzagentur** abgleichen. LoRa mit 125 kHz Bandbreite fällt in die erste Zeile, also max. 10 % Sendezeit (360 s pro Stunde).
+- Die Sendeleistung am Modul plus Antennengewinn darf 10 mW ERP nicht überschreiten. Bei 2,5 dBi Antennengewinn heißt das: Modulleistung entsprechend niedriger einstellen.
+- **Es wird nicht auf BOS-Frequenzen** (Feuerwehr, Polizei, Rettungsdienst) gesendet. Ohne Zuteilung ist das verboten.
 - **Fremden Funkverkehr** (z. B. echte Alarmierungen) abzuhören und auszuwerten ist in Deutschland nicht erlaubt. Der Pager empfängt nur die Signale der eigenen Funksendeeinheit.
-- Für den Betrieb ist **keine Amateurfunklizenz** nötig, solange die SRD-Regeln eingehalten werden.
+- Eine **Amateurfunklizenz ist nicht nötig**, solange die SRD-Regeln eingehalten werden.
 
 ---
 
-## 11. Einkaufsliste
+## 13. Einkaufsliste
 
-Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Pager_Einkaufsliste.xlsx`](docs/Pager_Einkaufsliste.xlsx). Gesamtkosten Stand Dezember 2026: **ca. 190 €** (ohne Versand, ohne den vorhandenen Raspberry Pi 4).
+Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Pager_Einkaufsliste.xlsx`](docs/Pager_Einkaufsliste.xlsx). Gesamtkosten Stand Dezember 2026: **ca. 190 €** (ohne Versand, ohne den vorhandenen Raspberry Pi 4). Preise und Verfügbarkeit ändern sich, vor der Bestellung prüfen.
 
 | Phase | Teile |
 |---|---|
-| 1 Steckbrett | 2× ESP32, OLED, Vibrationsmotor, 2× BC337, 2× 1N4148, 5× 1 kΩ, 3× LED, 3× 220 Ω, 2× Taster, Steckbrett, Jumper-Kabel, USB-Kabel |
+| 1 Steckbrett | 2× ESP32-C3, OLED, Vibrationsmotor, 2× BC337-25, 2× 1N4148, 5× 1 kΩ, 3× LED, 3× 220 Ω, 2× Taster, Steckbrett, Jumper-Kabel, USB-Kabel |
 | 2 Akku | LiPo 1000 mAh, TP4056 USB-C, INA219 |
-| 3 Mobilfunk | SIM7080G-Board (mit Antennen), 1NCE-SIM |
+| 3 Mobilfunk | SIM7080G-Board mit Antennen, 1NCE-SIM |
 | 4 Funk | 2× SX1278, 2× 433-MHz-Antenne |
-| 5 Pi 2 | Raspberry Pi Zero 2 W, SD-Karte, Netzteil |
+| 5 Pi 2 | Raspberry Pi Zero 2 W, SD-Karte, Netzteil (entfällt bei Variante A) |
 
-**Noch nicht auf der Liste:** LDO-Regler, 2× 100 kΩ (Spannungsteiler), Elko 470 µF, Ein-/Ausschalter, ESP32-S3 für den Endausbau.
+**Noch nicht auf der Liste:**
 
----
-
-## 12. Offene Punkte
-
-- [ ] Endgültiges ESP32-S3-Board auswählen und Pinbelegung festlegen
-- [ ] Versorgung des Waveshare-SIM7080G-Boards laut Wiki klären
-- [ ] Prüfen, dass die SIM-Karte mit dem 1,8-V-SIM-Slot des Moduls funktioniert
-- [ ] LDO-Regler auswählen
-- [ ] Funkprotokoll festlegen: LoRa-Pakete oder POCSAG-ähnliches FSK
-- [ ] Duty-Cycle-Grenzen für 433 MHz nachlesen und in der Sender-Software umsetzen
-- [ ] Stromverbrauch messen und Laufzeit eintragen
-- [ ] Gehäuse entwerfen
-
-### Erkenntnisse aus der Planungsprüfung
-
-- [ ] **Funkweg ist nicht unabhängig:** Die Funksendeeinheit bekommt ihre Nachrichten vom Pi 4 über VPN, also über das Internet. Fallen dort Strom oder Internet aus, sind beide Wege tot. Lösung: Sender direkt neben den Pi 4 stellen oder den Broker auf einen Server im Rechenzentrum verlegen.
-- [ ] **SX1278 im Dauerempfang leert den Akku:** etwa 10–12 mA, bei 1000 mAh allein rund 4 Tage. Empfang takten (Kanalprüfung/CAD) und beim Sender eine lange Präambel verwenden.
-- [ ] **Reichweite 433 MHz begrenzt:** Mit 10 mW je nach Gelände einige hundert Meter bis wenige Kilometer. Der Funkweg bleibt ein lokaler Zusatz.
-- [ ] **Baugröße:** ESP32-Board, Waveshare-Board, Lader und Funkmodul werden zusammen zu groß. Vor Phase 3 prüfen, ob das **LilyGO T-SIM7080G-S3** (ESP32-S3, SIM7080G, Lader und Energieverwaltung auf einer Platine) eingesetzt wird. Langfristig eigene Platine.
-- [ ] **Reihenfolge:** Den Funkweg erst angehen, wenn der Mobilfunkweg zuverlässig läuft und der Stromverbrauch gemessen ist.
+| Teil | Wofür | Phase |
+|---|---|---|
+| LDO MCP1700-3302 oder HT7333 | 3,3 V aus dem Akku | 2 |
+| 2× 100 kΩ, 1× 100 nF | Spannungsteiler Akku | 2 |
+| Elko 470 µF | Stromspitzen Modem | 3 |
+| Schiebeschalter | Ein/Aus | 2 |
+| ESP32-S3-Board **oder** LilyGO T-SIM7080G-S3 | Endausbau | 3 |
 
 ---
 
-## 13. Repository-Struktur
+## 14. Offene Punkte und Entscheidungen
+
+### Entscheidungen
+
+- [ ] **Hardware ab Phase 3:** LilyGO T-SIM7080G-S3 oder Einzelbauteile (siehe [3.1](#alternative-lilygo-t-sim7080g-s3))
+- [ ] **Standort der Funksendeeinheit:** Variante A, B oder C (siehe [2.1](#21-standort-der-funksendeeinheit))
+- [ ] **Funkprotokoll:** LoRa (Vorschlag) oder POCSAG/FSK (siehe [8.1](#81-protokoll))
+- [ ] **Server zu Hause oder VPS:** abhängig davon, ob der Anschluss eine öffentliche IPv4-Adresse hat
+
+### Zu klären
+
+- [ ] Pin-Zuordnung und Versorgung des Waveshare-SIM7080G-Boards laut Wiki
+- [ ] SIM-Karte mit dem 1,8-V-SIM-Slot testen
+- [ ] Aktuelle BNetzA-Allgemeinzuteilung für 433 MHz lesen, Duty Cycle in `sender.py` umsetzen
+- [ ] Modulleistung so einstellen, dass mit Antenne 10 mW ERP eingehalten werden
+
+### Zu messen
+
+- [ ] Stromverbrauch in allen Zuständen ([5.2](#52-strombudget))
+- [ ] Tatsächlicher eDRX-Zyklus im Netz
+- [ ] Reichweite des Funkwegs ([8.4](#84-reichweite))
+
+### Später
+
+- [ ] Funk-Nutzlast verschlüsseln (AES)
+- [ ] Eigene Platine (KiCad)
+- [ ] Gehäuse (3D-Druck)
+- [ ] Blockschaltbild (`docs/blockschaltbild.vsdx`) und Fotos (`docs/bilder/`) ergänzen
+
+---
+
+## 15. Repository-Struktur
 
 ```
 pager/
 ├── README.md
+├── .gitignore                 # secrets.h, .env, Schlüssel, passwd
 ├── docs/
 │   ├── Pager_Einkaufsliste.xlsx
-│   ├── blockschaltbild.vsdx
 │   └── bilder/
-├── firmware/              # ESP32 (PlatformIO)
+├── firmware/                  # ESP32, PlatformIO
 │   ├── platformio.ini
-│   ├── src/
-│   │   ├── main.cpp
-│   │   ├── display.cpp
-│   │   ├── alarm.cpp
-│   │   ├── lte.cpp
-│   │   └── radio.cpp
-│   └── include/
-│       └── secrets.example.h
-├── server/                # Raspberry Pi 4
+│   ├── include/
+│   │   └── secrets.example.h  # Vorlage → secrets.h
+│   └── src/
+│       ├── main.cpp           # Pins, Zustandsautomat, Taster
+│       ├── display.cpp        # OLED
+│       ├── alarm.cpp          # Motor, LED
+│       ├── lte.cpp            # Modem, MQTT (Gerüst)
+│       └── radio.cpp          # SX1278 (Gerüst)
+├── server/                    # Raspberry Pi 4
 │   ├── mosquitto/
 │   │   ├── mosquitto.conf
 │   │   └── acl.example
-│   ├── web/
+│   ├── web/                   # Website (folgt)
 │   └── wireguard/
 │       └── wg0.example.conf
-├── sender/                # Raspberry Pi Zero 2 W
-│   └── sender.py
-└── .gitignore             # secrets.h, .env, echte Schlüssel
+└── sender/
+    └── sender.py              # Funksendeeinheit (Gerüst)
 ```
+
+---
+
+## 16. Glossar
+
+| Begriff | Erklärung |
+|---|---|
+| **ACL** | Access Control List: legt fest, wer welche MQTT-Themen lesen oder schreiben darf |
+| **ADC** | Analog-Digital-Wandler: misst eine Spannung am Pin |
+| **AT-Befehle** | Textbefehle zur Steuerung von Modems, z. B. `AT+CSQ` |
+| **CA** | Certificate Authority: stellt Zertifikate aus, denen die Geräte vertrauen |
+| **CAD** | Channel Activity Detection: kurze Prüfung des SX1278, ob gerade jemand sendet |
+| **Duty Cycle** | Anteil der Zeit, in der gesendet werden darf, z. B. 10 % |
+| **eDRX** | Extended Discontinuous Reception: Modem hört nur in Abständen ins Netz, spart Strom |
+| **ERP** | Effective Radiated Power: abgestrahlte Leistung inklusive Antennengewinn |
+| **FSK** | Frequency Shift Keying: Daten durch Wechsel zwischen zwei Frequenzen |
+| **GNSS** | Satellitennavigation (GPS, Galileo usw.) |
+| **I2C** | Zweidraht-Bus (SDA, SCL) für mehrere Bausteine mit eigener Adresse |
+| **LDO** | Low-Dropout-Regler: Spannungsregler mit geringem Spannungsverlust |
+| **LoRa** | Funkverfahren mit großer Reichweite bei sehr kleiner Datenrate |
+| **LTE-M** | Mobilfunkstandard für IoT-Geräte, sparsam, mit Zellwechsel |
+| **MQTT** | Leichtes Nachrichtenprotokoll: Geräte veröffentlichen und abonnieren Themen über einen Broker |
+| **NB-IoT** | Mobilfunkstandard für sehr sparsame, langsame IoT-Geräte |
+| **PCM** | Protection Circuit Module: Schutzschaltung im Akku |
+| **PMU** | Power Management Unit: Chip für Laden und Spannungsversorgung |
+| **POCSAG** | Klassisches Pager-Protokoll |
+| **PSM** | Power Saving Mode: Modem schläft lange und ist dann nicht erreichbar |
+| **Pull-up** | Widerstand, der einen Pin im Ruhezustand auf HIGH hält |
+| **QoS** | Quality of Service bei MQTT: 0 = höchstens einmal, 1 = mindestens einmal, 2 = genau einmal |
+| **RSSI** | Empfangsstärke in dBm, je näher an 0, desto besser |
+| **SPI** | Schneller Vierdraht-Bus (SCK, MOSI, MISO, CS) |
+| **SRD** | Short Range Devices: anmeldefreie Funkanwendungen mit kleiner Leistung |
+| **Strapping-Pin** | Pin, dessen Pegel beim Einschalten den Startmodus des ESP32 festlegt |
+| **TLS** | Verschlüsselung der Verbindung, wie bei HTTPS |
+| **UART** | Serielle Schnittstelle mit TX (senden) und RX (empfangen) |
+| **VPS** | Virtual Private Server: gemieteter Server im Rechenzentrum |
+| **WireGuard** | Schlankes VPN zur sicheren Verbindung zweier Standorte |
 
 ---
 
