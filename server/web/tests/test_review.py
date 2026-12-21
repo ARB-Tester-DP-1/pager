@@ -37,6 +37,8 @@ def firmware_puffer() -> int:
     """Puffergröße aus main.cpp: setBufferSize(Zahl) oder setBufferSize(MQTT_PUFFER) mit #define.
     Ohne setBufferSize gilt der Standard von PubSubClient (256 Byte)."""
     quelle = FIRMWARE.read_text()
+    quelle = re.sub(r"/\*.*?\*/", "", quelle, flags=re.S)       # Kommentare zählen nicht
+    quelle = re.sub(r"//[^\n]*", "", quelle)
     m = re.search(r"setBufferSize\((\w+)\)", quelle)
     if not m:
         return 256

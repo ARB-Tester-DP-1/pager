@@ -6,11 +6,13 @@ Die übrigen Tests nutzen einen Ersatz für MQTT und können Fehler im Zusammens
 """
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -309,3 +311,154 @@ def _port_offen(port):
         return True
     except OSError:
         return False
+
+
+# --------------------------------------------------------------------------- W4: Tests, die eingebaute Fehler finden
+def test_deadlock_direkt_viele_threads(tmp_path, broker, monkeypatch):
+    """Wie im Betrieb unter Last: 4 Threads rufen publish() direkt und ohne Warten auf.
+    Findet eine Sperre um client.publish() zuverlässig (der Test über die Website nur manchmal)."""
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    fertig = []
+
+    def senden(n):
+        for i in range(500):
+            bruecke.publish("pager/p01/alarm", f'{{"i":{i}}}', qos=1, msg_id=f"t{n}-{i}", warten_s=0)
+        fertig.append(n)
+    threads = [threading.Thread(target=senden, args=(n,), daemon=True) for n in range(4)]
+    for t in threads:
+        t.start()
+    frist = time.monotonic() + 30
+    for t in threads:
+        t.join(max(0, frist - time.monotonic()))
+    haengt = len(fertig) < 4
+    try:
+        assert not haengt, "publish() hängt (Deadlock)"
+    finally:
+        if not haengt:
+            bruecke.stoppen()
+
+
+def test_frueher_puback_wird_verbucht(tmp_path):
+    """Der PUBACK kann ankommen, bevor publish() die Paket-ID eingetragen hat. Nachgestellt,
+    indem _on_publish genau in dieser Lücke aufgerufen wird (ohne Broker, damit nur dieser
+    eine Aufruf zählt)."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    bruecke = pager_app.MqttBruecke(db)
+    echt = bruecke.client.publish
+
+    def publish_mit_fruehem_puback(*a, **kw):
+        info = echt(*a, **kw)
+        bruecke._on_publish(bruecke.client, None, info.mid)
+        return info
+    bruecke.client.publish = publish_mit_fruehem_puback
+    msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+    bruecke.publish("pager/p01/alarm", "{}", msg_id=msg_id, warten_s=0)
+    assert _zustand(db, msg_id) == "gesendet"
+    assert not bruecke._mids and not bruecke._frueh
+
+
+def test_ohne_puback_nicht_bestaetigt(tmp_path, broker, monkeypatch):
+    """Broker eingefroren (Verbindung steht noch, aber kein PUBACK): nicht „bestaetigt“."""
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    try:
+        msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+        broker.proc.send_signal(signal.SIGSTOP)
+        try:
+            ergebnis = bruecke.publish("pager/p01/alarm", "{}", msg_id=msg_id, warten_s=0.5)
+        finally:
+            broker.proc.send_signal(signal.SIGCONT)
+        assert ergebnis == "unterwegs" and _zustand(db, msg_id) == "wartet"
+        assert _warte_auf(lambda: _zustand(db, msg_id) == "gesendet"), "PUBACK nach dem Auftauen fehlt"
+    finally:
+        bruecke.stoppen()
+
+
+def test_broker_weg_wird_erkannt(tmp_path, broker, monkeypatch):
+    """Broker beendet: bereit() wird falsch, die Website sendet nicht und sagt das."""
+    app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    pager_app.benutzer_anlegen(db, "anna", "geheimes-passwort")
+    c = _anmelden(app, "anna")
+    try:
+        broker.stop()
+        assert _warte_auf(lambda: not bruecke.bereit(), 5), "Verbindungsabbruch nicht erkannt"
+        r = c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "x", "csrf": csrf(c, "/")},
+                   follow_redirects=True)
+        assert "nicht gesendet" in r.get_data(as_text=True)
+        assert _zustaende(db) == ["fehler"]
+        broker.start()
+        assert _warte_auf(bruecke.bereit, 15), "kein Neuverbinden"
+    finally:
+        bruecke.stoppen()
+
+
+def test_neuverbinden_sendet_nicht_doppelt(tmp_path, broker, monkeypatch):
+    """Meldung liegt in pahos Warteschlange (Broker weg). Nach dem Neuverbinden sendet paho
+    selbst nach; die Website darf sie nicht zusätzlich senden (das tut sie nur nach ihrem Start)."""
+    import paho.mqtt.client as mqtt
+
+    empfangen = []
+    pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-doppelt", clean_session=False)
+    pager.on_message = lambda c, u, m: empfangen.append(m.payload.decode())
+    pager.reconnect_delay_set(0.2, 1)
+    pager.connect("127.0.0.1", broker.port)
+    pager.subscribe("pager/p01/alarm", 1)
+    pager.loop_start()
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    bruecke.client.reconnect_delay_set(0.2, 1)
+    try:
+        time.sleep(0.5)
+        broker.stop()
+        assert _warte_auf(lambda: not bruecke.bereit(), 5)
+        msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+        assert bruecke.publish("pager/p01/alarm", pager_app.nutzlast(msg_id, zeit, "normal", "x", None),
+                               msg_id=msg_id) == "warteschlange"
+        broker.start()
+        assert _warte_auf(lambda: _zustand(db, msg_id) == "gesendet", 15)
+        assert _warte_auf(lambda: empfangen, 10), "Pager hat nichts bekommen"
+        time.sleep(1.5)
+        assert sum(msg_id in e for e in empfangen) == 1, empfangen
+    finally:
+        bruecke.stoppen()
+        pager.loop_stop()
+        pager.disconnect()
+
+
+def test_quittung_waehrend_neustart_der_website_geht_nicht_verloren(tmp_path, broker, monkeypatch):
+    """Persistente Sitzung (clean_session=False): Quittungen, die ankommen, während die Website
+    neu startet, hält der Broker fest und liefert sie danach."""
+    import paho.mqtt.client as mqtt
+
+    db = str(tmp_path / "t.db")
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-fest")
+    msg_id, _ = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+    bruecke.stoppen()                                       # Website aus
+    pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-ack")
+    pager.connect("127.0.0.1", broker.port)
+    pager.loop_start()
+    pager.publish("pager/p01/ack", f'{{"msg_id":"{msg_id}","via":"wlan"}}', qos=1).wait_for_publish(5)
+    pager.loop_stop()
+    pager.disconnect()
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-fest")
+    try:
+        assert _warte_auf(lambda: pager_app.db_verbinden(db).execute(
+            "SELECT quittiert FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0], 10), \
+            "Quittung verloren"
+    finally:
+        bruecke.stoppen()
+
+
+def test_nachsenden_nur_beim_ersten_verbinden(tmp_path):
+    """Nach dem Start einmal nachsenden; bei jedem späteren Neuverbinden sendet paho seine
+    Warteschlange selbst nach, ein zweites Nachsenden der Website wäre doppelt."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    bruecke = pager_app.MqttBruecke(db)
+    starts = []
+    bruecke._nachsenden = lambda: starts.append(1)
+    client = types.SimpleNamespace(subscribe=lambda *a, **k: None)
+    ok = types.SimpleNamespace(is_failure=False)
+    for _ in range(3):                                  # Start, dann zweimal Neuverbinden
+        bruecke._on_connect(client, None, None, ok, None)
+    time.sleep(0.2)
+    assert starts == [1]

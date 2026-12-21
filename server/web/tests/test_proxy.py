@@ -67,3 +67,14 @@ def test_kopf_von_fremder_adresse_wird_ignoriert(tmp_path):
         assert _login(basis, "6.6.6.99", "geheimes-passwort") == 429
     finally:
         server.close()
+
+
+def test_serve_nutzt_die_betriebs_einstellungen(monkeypatch):
+    """`python app.py serve` muss waitress_optionen() verwenden (Proxy-Einstellungen)."""
+    gesehen = {}
+    monkeypatch.setattr(waitress, "serve", lambda app, **kw: gesehen.update(kw))
+    monkeypatch.setattr(pager_app, "create_app", lambda: object())
+    assert pager_app.main(["serve"]) == 0
+    for k, v in pager_app.waitress_optionen().items():
+        assert gesehen.get(k) == v, k
+    assert gesehen["trusted_proxy"] == "127.0.0.1"
