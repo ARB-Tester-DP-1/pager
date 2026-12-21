@@ -49,10 +49,11 @@ Alle Aufgaben stehen als **Issues** im Repository, gruppiert in **Meilensteine**
 
 ## Entscheidungen
 
-- [ ] **Hardware-Variante:** C3 (Einzelbauteile) oder LilyGO (siehe [3.1](Hardware-LilyGO.md) und [`docs/ANLEITUNG.md`](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG.md)) – am besten **vor Phase 2** entscheiden
+- [x] **Hardware-Variante:** Phase 1–2 mit dem ESP32-C3, ab Phase 3 LilyGO (siehe [Hardware-LilyGO](Hardware-LilyGO.md) und [`docs/ANLEITUNG.md`](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG.md))
 - [x] **Standort der Funksendeeinheit:** Variante A, Server mit Funksender zu Hause (siehe [Architektur](Architektur.md#standort-der-funksendeeinheit))
 - [x] **Funkprotokoll:** LoRa (siehe [Funk 433 MHz](Funk-433-MHz.md#protokoll))
-- [ ] **Server zu Hause oder VPS:** abhängig davon, ob der Anschluss eine öffentliche IPv4-Adresse hat
+- [x] **Server zu Hause oder VPS:** zu Hause, der Anschluss hat eine öffentliche IPv4-Adresse
+- [ ] **SIM-Anbieter:** offen, siehe [#42](https://github.com/ARB-Tester-DP-1/pager/issues/42)
 
 ## Zu klären
 
