@@ -1,44 +1,66 @@
-<!doctype html>
+{% from "_icons.html" import icon %}<!doctype html>
 <html lang="de">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>{% block titel %}Pager{% endblock %}</title>
+  <title>{% block titel %}Pager{% endblock %} | Pager</title>
+  <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
+  <a class="sprung" href="#inhalt">Zum Inhalt springen</a>
+  {% if benutzer %}
+  <div class="servicezeile">
+    <div class="innen">
+      <span class="status {{ 'gut' if mqtt_ok else 'schlecht' }}">{{ 'Broker verbunden' if mqtt_ok else 'Broker nicht erreichbar' }}</span>
+      <span>Angemeldet als <strong>{{ benutzer }}</strong></span>
+      <form method="post" action="{{ url_for('logout') }}" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+        <button class="link hell">{{ icon('abmelden', 'ic klein') }} Abmelden</button>
+      </form>
+    </div>
+  </div>
+  {% endif %}
   <header class="seitenkopf">
-    <div class="seitenkopf-innen">
-      <a class="marke" href="{{ url_for('start') }}"><span class="marke-zeichen" aria-hidden="true"></span>Pager</a>
+    <div class="innen">
+      <a class="marke" href="{{ url_for('start') }}">
+        {{ icon('pager', 'marke-zeichen') }}
+        <span><span class="marke-name">Pager</span><span class="marke-zusatz">Alarmierung und Quittung</span></span>
+      </a>
       {% if benutzer %}
-      <nav class="hauptnav">
+      <nav class="hauptnav" aria-label="Hauptmenü">
         {% set ep = request.endpoint %}
-        <a href="{{ url_for('start') }}" class="{{ 'aktiv' if ep == 'start' }}">Senden</a>
-        <a href="{{ url_for('verlauf') }}" class="{{ 'aktiv' if ep == 'verlauf' }}">Verlauf</a>
-        <a href="{{ url_for('geraete') }}" class="{{ 'aktiv' if ep == 'geraete' }}">Geräte</a>
-        <a href="{{ url_for('benutzer') }}" class="{{ 'aktiv' if ep == 'benutzer' }}">Benutzer</a>
-        <form method="post" action="{{ url_for('logout') }}" class="inline">
-          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-          <button class="link">Abmelden</button>
-        </form>
+        <a href="{{ url_for('start') }}" class="{{ 'aktiv' if ep == 'start' }}">{{ icon('senden') }}Senden</a>
+        <a href="{{ url_for('verlauf') }}" class="{{ 'aktiv' if ep == 'verlauf' }}">{{ icon('verlauf') }}Verlauf</a>
+        <a href="{{ url_for('geraete') }}" class="{{ 'aktiv' if ep == 'geraete' }}">{{ icon('geraet') }}Geräte</a>
+        <a href="{{ url_for('benutzer') }}" class="{{ 'aktiv' if ep == 'benutzer' }}">{{ icon('benutzer') }}Benutzer</a>
       </nav>
       {% endif %}
     </div>
   </header>
-  <div class="meldungen">
-  {% if benutzer and not mqtt_ok %}
-  <div class="meldung fehler">Keine Verbindung zum MQTT-Broker.</div>
-  {% endif %}
+  {% block seitentitel %}{% endblock %}
+  <div class="innen meldungen">
   {% for kat, text in get_flashed_messages(with_categories=true) %}
-  <div class="meldung {{ kat }}">{{ text }}</div>
+  <div class="meldung {{ kat }}" role="status">{{ text }}</div>
   {% endfor %}
   </div>
-  <main>{% block inhalt %}{% endblock %}</main>
+  <main id="inhalt" class="innen">{% block inhalt %}{% endblock %}</main>
   <footer class="fuss">
-    <div class="fuss-innen">
-      <span>Pager · privates Bastelprojekt</span>
-      <span>Kein Ersatz für einen offiziellen Meldeempfänger</span>
+    <div class="innen fuss-spalten">
+      <div>
+        <p class="fuss-titel">Pager</p>
+        <p>Privates Bastelprojekt für Alarmierung über WLAN, LTE-M und 433 MHz.</p>
+      </div>
+      <div>
+        <p class="fuss-titel">Hilfe</p>
+        <p><a href="https://github.com/ARB-Tester-DP-1/pager/wiki/Website">Anleitung zur Website</a><br>
+           <a href="https://github.com/ARB-Tester-DP-1/pager/wiki/Fehlersuche">Fehlersuche</a></p>
+      </div>
+      <div>
+        <p class="fuss-titel">Wichtig</p>
+        <p>Kein Ersatz für einen offiziellen Meldeempfänger. Nicht für sicherheitskritische Alarmierung.</p>
+      </div>
     </div>
   </footer>
 </body>

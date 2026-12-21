@@ -1,18 +1,21 @@
 {% set liste = letzte if letzte is defined else zeilen %}
 {% if liste %}
-<table>
-  <thead><tr><th>Zeit</th><th>An</th><th>Text</th><th>Status</th></tr></thead>
+<div class="tabelle-rahmen">
+<table class="liste">
+  <thead><tr><th>Gesendet</th><th>An</th><th>Meldung</th><th>Status</th></tr></thead>
   <tbody>
   {% for n in liste %}
     <tr>
-      <td>{{ n.gesendet[11:16] }}<br><small>{{ n.gesendet[8:10] }}.{{ n.gesendet[5:7] }}.</small></td>
-      <td>{{ n.geraet }}{% if n.prio == 'hoch' %} <span class="hoch">!</span>{% endif %}</td>
-      <td><span class="mehrzeilig">{{ n.text }}</span><br><small>{{ n.msg_id }} · {{ n.absender }}</small></td>
-      <td>{% if n.quittiert %}<span class="ok">✔ quittiert</span><br><small>{{ n.quittiert[11:16] }} · {{ n.via }}</small>{% else %}<span class="offen">gesendet</span>{% endif %}</td>
+      <td class="nowrap" data-titel="Gesendet">{{ n.gesendet | datum(false) }}</td>
+      <td data-titel="An"><strong>{{ n.geraet }}</strong>{% if n.prio == 'hoch' %}<br><span class="etikett rot">hoch</span>{% endif %}</td>
+      <td data-titel="Meldung"><span class="mehrzeilig">{{ n.text }}</span><br><small>{{ n.msg_id }}, von {{ n.absender }}</small></td>
+      <td data-titel="Status">{% if n.quittiert %}{% set d = n.gesendet | dauer(n.quittiert) %}<span class="etikett gruen">quittiert</span><br><small>{% if d %}nach {{ d }} {% endif %}über {{ n.via | upper }}</small>
+          {% else %}<span class="etikett grau">offen</span>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
-<p>Noch keine Nachrichten.</p>
+<p class="leer">Noch keine Nachrichten.</p>
 {% endif %}

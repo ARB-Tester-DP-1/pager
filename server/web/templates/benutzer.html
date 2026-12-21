@@ -1,13 +1,13 @@
 {% extends "base.html" %}
-{% block titel %}Benutzer – Pager{% endblock %}
+{% block titel %}Benutzer{% endblock %}
+{% block seitentitel %}{% with titel="Benutzer", text="Wer sich an der Website anmelden darf. Alle Benutzer haben dieselben Rechte." %}{% include "_seitentitel.html" %}{% endwith %}{% endblock %}
 {% block inhalt %}
-<h1>Benutzer</h1>
-<table>
-  <thead><tr><th>Name</th><th></th></tr></thead>
+<div class="tabelle-rahmen schmal"><table class="liste">
+  <thead><tr><th>Name</th><th>Aktion</th></tr></thead>
   <tbody>
   {% for n in namen %}
     <tr>
-      <td>{{ n }}{% if n == benutzer %} <small>(du)</small>{% endif %}</td>
+      <td><strong>{{ n }}</strong>{% if n == benutzer %} <span class="etikett grau">angemeldet</span>{% endif %}</td>
       <td>{% if n != benutzer %}
         <form method="post" action="{{ url_for('benutzer_loeschen', name=n) }}" class="inline" onsubmit="return confirm('{{ n }} wirklich löschen?')">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
@@ -16,24 +16,25 @@
     </tr>
   {% endfor %}
   </tbody>
-</table>
+</table></div>
 
-<form method="post" action="{{ url_for('passwort_aendern') }}" class="karte">
+<div class="spalten gleich">
+<form method="post" action="{{ url_for('passwort_aendern') }}" class="formular kasten">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <strong>Eigenes Passwort ändern</strong>
+  <h2>Eigenes Passwort ändern</h2>
   <label>Bisheriges Passwort <input type="password" name="alt" required autocomplete="current-password"></label>
   <label>Neues Passwort <small>(mind. {{ min_pw }} Zeichen)</small> <input type="password" name="neu" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
   <label>Wiederholen <input type="password" name="neu2" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
-  <button>Ändern</button>
+  <div class="aktionen"><button>Passwort ändern</button></div>
 </form>
 
-<form method="post" action="{{ url_for('benutzer_neu') }}" class="karte">
+<form method="post" action="{{ url_for('benutzer_neu') }}" class="formular kasten">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <strong>Neuer Benutzer</strong>
+  <h2>Neuen Benutzer anlegen</h2>
   <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9._\-]{2,32}" autocomplete="off"></label>
   <label>Passwort <small>(mind. {{ min_pw }} Zeichen)</small> <input type="password" name="passwort" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
   <label>Wiederholen <input type="password" name="passwort2" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
-  <button>Anlegen</button>
+  <div class="aktionen"><button>Anlegen</button></div>
 </form>
-<p><small>Alle Benutzer haben dieselben Rechte.</small></p>
+</div>
 {% endblock %}

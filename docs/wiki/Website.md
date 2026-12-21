@@ -21,7 +21,7 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 
 **Benutzer:** Alle Benutzer haben dieselben Rechte. Den eigenen Zugang kann man nicht löschen. Ein gelöschter Benutzer verliert sofort den Zugang, auch wenn er noch angemeldet ist.
 
-**Aussehen:** hell und schlicht wie eine kommunale Webseite: Schrift Barlow Condensed (SIL Open Font License, lokal in `static/fonts/` eingebunden, keine Anfragen an Google Fonts), Überschriften in Versalien, warme Grautöne, gedecktes Rot als Akzent. Die Display-Vorschau ist einem LCD-Meldeempfänger nachempfunden. Kein Wappen, Logo oder Name einer echten Gemeinde.
+**Aussehen:** hell und schlicht wie eine kommunale Webseite: Schrift Barlow Condensed (SIL Open Font License, lokal in `static/fonts/` eingebunden, keine Anfragen an Google Fonts), Überschriften in Versalien, warme Grautöne, gedecktes Rot als Akzent. Die Display-Vorschau ist einem LCD-Meldeempfänger nachempfunden. Aufbau jeder Seite: Servicezeile (Broker-Status, angemeldeter Benutzer, Abmelden), Kopf mit Hauptmenü, Seitentitel mit Brotkrumen und kurzer Einleitung, Inhalt, Fußzeile. Der Verlauf lädt sich alle 30 s neu und zeigt, nach welcher Zeit und über welchen Weg quittiert wurde. Auf dem Handy werden Tabellenzeilen untereinander dargestellt. Kein Wappen, Logo oder Name einer echten Gemeinde.
 
 Die Oberfläche passt sich an Handy-Bildschirme an. Ist der Broker nicht erreichbar, zeigt jede Seite einen roten Hinweis, und Nachrichten werden nicht als gesendet gespeichert.
 

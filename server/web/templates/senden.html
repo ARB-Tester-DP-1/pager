@@ -1,46 +1,76 @@
 {% extends "base.html" %}
+{% block titel %}Nachricht senden{% endblock %}
+{% block seitentitel %}{% with titel="Nachricht senden", text="Einsatzmeldung in festen Feldern oder freien Text an einen Pager schicken. Die Vorschau zeigt, wie die Meldung auf dem Display erscheint." %}{% include "_seitentitel.html" %}{% endwith %}{% endblock %}
 {% block inhalt %}
-<h1>Nachricht senden</h1>
-<nav class="reiter">
-  <a href="{{ url_for('start', art='einsatz') }}" class="{{ 'aktiv' if art == 'einsatz' }}">Einsatz</a>
-  <a href="{{ url_for('start') }}" class="{{ 'aktiv' if art == 'frei' }}">Freitext</a>
-</nav>
-<div class="senden">
-<form method="post" action="{{ url_for('senden') }}" class="karte" id="formular">
-  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-  <input type="hidden" name="art" value="{{ art }}">
-  <label>An
-    <select name="geraet">
-      {% for g in geraete %}<option value="{{ g.id }}">{{ g.id }}{% if g.bezeichnung %} – {{ g.bezeichnung }}{% endif %}</option>{% endfor %}
-    </select>
-  </label>
-  <fieldset>
-    <legend>Priorität</legend>
-    <label class="inline"><input type="radio" name="prio" value="normal" {{ 'checked' if art == 'frei' }}> normal</label>
-    <label class="inline"><input type="radio" name="prio" value="hoch" {{ 'checked' if art == 'einsatz' }}> hoch</label>
-  </fieldset>
-  {% if art == 'einsatz' %}
-    {% for k, titel, beispiel in felder %}
-    <label>{{ titel }}{% if k in ('stufe', 'ort') %} <small>(Pflicht)</small>{% endif %}
-      <input name="{{ k }}" list="v_{{ k }}" placeholder="z. B. {{ beispiel }}" maxlength="{{ max_text }}" autocomplete="off" {{ 'required' if k in ('stufe', 'ort') }}>
-      <datalist id="v_{{ k }}">{% for v in vorschlaege[k] %}<option value="{{ v }}">{% endfor %}</datalist>
-    </label>
-    {% endfor %}
-  {% else %}
-  <label>Text <small>(max. {{ max_text }} Zeichen, Zeilenumbrüche erlaubt)</small>
-    <textarea name="text" maxlength="{{ max_text }}" rows="5" required></textarea>
-  </label>
-  {% endif %}
-  <button>Senden</button>
-</form>
-<div class="vorschau">
-  <small>So sieht es auf dem Pager aus <span id="zaehler"></span></small>
-  <div id="seiten" aria-label="Display-Vorschau"></div>
+<div class="spalten">
+<div class="hauptspalte">
+  <nav class="reiter" aria-label="Art der Meldung">
+    <a href="{{ url_for('start', art='einsatz') }}" class="{{ 'aktiv' if art == 'einsatz' }}">Einsatzmeldung</a>
+    <a href="{{ url_for('start') }}" class="{{ 'aktiv' if art == 'frei' }}">Freitext</a>
+  </nav>
+  <form method="post" action="{{ url_for('senden') }}" class="formular" id="formular">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="art" value="{{ art }}">
+    <fieldset class="abschnitt">
+      <legend>Empfänger</legend>
+      <div class="reihe">
+        <label class="breit">Pager
+          <select name="geraet">
+            {% for g in geraete %}<option value="{{ g.id }}">{{ g.id }}{% if g.bezeichnung %} – {{ g.bezeichnung }}{% endif %}</option>{% endfor %}
+          </select>
+        </label>
+        <div class="feld">
+          <span class="feldname">Priorität</span>
+          <div class="wahl">
+            <label class="inline"><input type="radio" name="prio" value="normal" {{ 'checked' if art == 'frei' }}> normal</label>
+            <label class="inline"><input type="radio" name="prio" value="hoch" {{ 'checked' if art == 'einsatz' }}> hoch</label>
+          </div>
+        </div>
+      </div>
+    </fieldset>
+    <fieldset class="abschnitt">
+      <legend>{{ 'Einsatz' if art == 'einsatz' else 'Text' }}</legend>
+      {% if art == 'einsatz' %}
+        {% for k, titel, beispiel in felder %}
+        <label><span>{{ titel }}{% if k in ('stufe', 'ort') %} <span class="pflicht" title="Pflichtfeld">*</span>{% endif %}</span>
+          <input name="{{ k }}" list="v_{{ k }}" placeholder="z. B. {{ beispiel }}" maxlength="{{ max_text }}" autocomplete="off" {{ 'required' if k in ('stufe', 'ort') }}>
+          <datalist id="v_{{ k }}">{% for v in vorschlaege[k] %}<option value="{{ v }}">{% endfor %}</datalist>
+        </label>
+        {% endfor %}
+        <p class="hinweis"><span class="pflicht">*</span> Pflichtfeld. Jedes Feld wird eine eigene Zeile auf dem Pager.</p>
+      {% else %}
+      <label>Text
+        <textarea name="text" maxlength="{{ max_text }}" rows="6" required></textarea>
+      </label>
+      <p class="hinweis">Höchstens {{ max_text }} Zeichen. Zeilenumbrüche werden übernommen.</p>
+      {% endif %}
+    </fieldset>
+    <div class="aktionen"><button>Meldung senden</button></div>
+  </form>
 </div>
+<aside class="seitenspalte">
+  <section class="kasten">
+    <h2>Vorschau</h2>
+    <div id="seiten" aria-label="Display-Vorschau"></div>
+    <p class="hinweis" id="zaehler"></p>
+  </section>
+  <section class="kasten">
+    <h2>Geräte</h2>
+    <ul class="geraeteliste">
+    {% for g in status %}
+      <li><span class="punkt {{ 'an' if g.online else 'aus' }}"></span>
+        <span><strong>{{ g.id }}</strong>{% if g.bezeichnung %} {{ g.bezeichnung }}{% endif %}<br>
+        <small>{{ 'online' if g.online else 'offline' }}, {{ g.alter }}{% if g.battery_pct is defined %}, Akku {{ g.battery_pct }} %{% endif %}</small></span></li>
+    {% endfor %}
+    </ul>
+    <p><a class="mehr" href="{{ url_for('geraete') }}">Alle Geräte</a></p>
+  </section>
+</aside>
 </div>
 
 <h2>Zuletzt gesendet</h2>
 {% include "_tabelle.html" with context %}
+<p><a class="mehr" href="{{ url_for('verlauf') }}">Ganzer Verlauf</a></p>
 
 <script>
 // Gleiche Regeln wie firmware/src/display.cpp: Kopfzeile + 7 Zeilen à 21 Zeichen, seitenweise blättern
@@ -94,7 +124,7 @@ function zeigen() {
     box.append(pre);
   }
   const zz = document.getElementById("zaehler");
-  zz.textContent = `· ${t.length}/${MAX} Zeichen · ${anzahl} ${anzahl === 1 ? "Seite" : "Seiten"}`;
+  zz.textContent = `${t.length} von ${MAX} Zeichen, ${anzahl} ${anzahl === 1 ? "Seite" : "Seiten"}`;
   zz.className = t.length > MAX ? "hoch" : "";
 }
 f.addEventListener("input", zeigen);
