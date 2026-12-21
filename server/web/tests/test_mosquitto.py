@@ -5,6 +5,7 @@ Die übrigen Tests nutzen einen Ersatz für MQTT und können Fehler im Zusammens
 übersprungen; in CI ist PAGER_MOSQUITTO_PFLICHT=1 gesetzt, dann schlagen sie stattdessen fehl.
 """
 import os
+import re
 import shutil
 import signal
 import socket
@@ -462,3 +463,74 @@ def test_nachsenden_nur_beim_ersten_verbinden(tmp_path):
         bruecke._on_connect(client, None, None, ok, None)
     time.sleep(0.2)
     assert starts == [1]
+
+
+# --------------------------------------------------------------------------- F1: Einstellungen aus der Anleitung
+ANLEITUNG = Path(__file__).resolve().parents[3] / "docs" / "ANLEITUNG_C3.md"
+
+
+def _web_env_aus_anleitung() -> dict:
+    """Die ini-Vorlage für /etc/pager/web.env aus ANLEITUNG_C3, Abschnitt 3C."""
+    text = ANLEITUNG.read_text()
+    start = text.index("**Einstellungen der Website** (`/etc/pager/web.env`")
+    block = text[start:].split("```ini", 1)[1].split("```", 1)[0]
+    werte = {}
+    for zeile in block.splitlines():
+        zeile = zeile.strip()
+        if zeile and not zeile.startswith("#") and "=" in zeile:
+            k, v = zeile.split("=", 1)
+            werte[k] = v
+    return werte
+
+
+def _zertifikate_aus_anleitung(ordner: Path) -> str:
+    """Führt die openssl-Befehle aus ANLEITUNG_C3, Schritt 3.1, aus (ohne die sudo-Zeilen)."""
+    text = ANLEITUNG.read_text()
+    block = text[text.index("openssl genrsa -out ca.key"):].split("```", 1)[0]
+    block = block.split("# 3.", 1)[0]
+    name = re.search(r"^NAME=(\S+)", block, re.M).group(1)
+    subprocess.run(["bash", "-e", "-c", block], cwd=ordner, check=True, capture_output=True)
+    return name
+
+
+def test_f1_website_verbindet_sich_mit_werten_aus_der_anleitung(tmp_path, monkeypatch):
+    if not MOSQUITTO or not shutil.which("openssl"):
+        if os.getenv("PAGER_MOSQUITTO_PFLICHT") == "1":
+            pytest.fail("mosquitto/openssl nicht gefunden, in CI aber Pflicht")
+        pytest.skip("mosquitto oder openssl fehlt")
+    name = _zertifikate_aus_anleitung(tmp_path)
+    env = _web_env_aus_anleitung()
+    port = _freier_port()
+    conf = tmp_path / "tls.conf"
+    conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n"
+                    f"cafile {tmp_path}/ca.crt\ncertfile {tmp_path}/server.crt\nkeyfile {tmp_path}/server.key\n"
+                    + ("user root\n" if os.geteuid() == 0 else ""))
+    proc = subprocess.Popen([MOSQUITTO, "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert _warte_auf(lambda: _port_offen(port), 5), "mosquitto mit TLS startet nicht"
+        # /etc/hosts aus der Anleitung nachbilden: der DynDNS-Name zeigt auf den Pi selbst
+        echt = socket.getaddrinfo
+        monkeypatch.setattr(socket, "getaddrinfo",
+                            lambda host, *a, **k: echt("127.0.0.1" if host == name else host, *a, **k))
+        monkeypatch.setenv("MQTT_HOST", env["MQTT_HOST"])
+        monkeypatch.setenv("MQTT_PORT", str(port))
+        monkeypatch.setenv("MQTT_CA", str(tmp_path / "ca.crt"))
+        monkeypatch.setenv("MQTT_CLIENT_ID", "web-tls-" + uuid.uuid4().hex[:6])
+        monkeypatch.delenv("MQTT_USER", raising=False)
+        app = pager_app.create_app({"DB": str(tmp_path / "t.db"), "TESTING": True, "SECRET_KEY": "x" * 32})
+        bruecke = app.extensions["mqtt"]
+        try:
+            assert bruecke.verbunden.wait(10), f"keine TLS-Verbindung mit MQTT_HOST={env['MQTT_HOST']}"
+        finally:
+            bruecke.stoppen()
+        # die Anleitung sagt an dieser Stelle, wie der Name auf den Pi zeigt
+        assert "/etc/hosts" in ANLEITUNG.read_text().split("**Einstellungen der Website**", 1)[1][:2500]
+    finally:
+        proc.kill()
+        proc.wait(5)
+
+
+def test_f1_platzhalter_aus_der_anleitung_verhindert_den_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", _web_env_aus_anleitung()["SECRET_KEY"])
+    with pytest.raises(SystemExit):
+        pager_app.create_app({"DB": str(tmp_path / "t.db")}, mqtt=object())

@@ -42,7 +42,7 @@ MAX_FEHLVERSUCHE = 5                               # danach Anmeldung gesperrt �
 SPERRE_S = 15 * 60                                 # … für 15 Minuten
 SITZUNG_S = 12 * 3600       # Anmeldung gilt höchstens 12 h
 MAX_ANFRAGE = 64 * 1024     # Byte je Anfrage; Formulare sind viel kleiner
-UNSICHERE_SCHLUESSEL = {"bitte-aendern", "change-me", "changeme", "geheim", "secret"}
+UNSICHERE_SCHLUESSEL = {"bitte-aendern", "change-me", "changeme", "geheim", "secret", "hier-den-erzeugten-schlüssel-eintragen"}
 # Zustand einer Meldung: wartet (in die MQTT-Warteschlange gegeben, Broker hat noch nicht
 # bestätigt), gesendet (Broker hat PUBACK geschickt), fehler (gar nicht gesendet)
 ZUSTAENDE = ("wartet", "gesendet", "fehler")

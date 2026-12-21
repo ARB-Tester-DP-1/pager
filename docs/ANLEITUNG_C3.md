@@ -1075,7 +1075,8 @@ SECRET_KEY=hier-den-erzeugten-Schlüssel-eintragen
 # Pflicht hinter HTTPS: Cookie nur über verschlüsselte Verbindungen
 COOKIE_SECURE=1
 PAGER_DB=/home/pi/pager/server/web/pager.db
-MQTT_HOST=127.0.0.1
+# Der Name aus dem Server-Zertifikat (Schritt 3.1), nicht 127.0.0.1: sonst schlägt TLS fehl
+MQTT_HOST=pager.example.dyndns.org
 MQTT_PORT=8883
 MQTT_USER=web
 MQTT_PASSWORD=Passwort-des-MQTT-Benutzers-web
@@ -1085,6 +1086,12 @@ MQTT_CA=/etc/mosquitto/certs/ca.crt
 ```bash
 sudo chown root:pi /etc/pager/web.env
 sudo chmod 640 /etc/pager/web.env
+```
+
+Damit der Name aus `MQTT_HOST` am Pi auf den Pi selbst zeigt, in `/etc/hosts` eintragen (falls nicht schon in Schritt 3.3 geschehen):
+
+```text
+127.0.0.1 pager.example.dyndns.org
 ```
 
 **Backend als Dienst** (`/etc/systemd/system/pager-web.service`). `pi` und `/home/pi` durch deinen Benutzernamen ersetzen, neuere Raspberry-Pi-OS-Versionen haben keinen Standardbenutzer `pi` mehr:
