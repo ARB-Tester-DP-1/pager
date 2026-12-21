@@ -15,8 +15,8 @@ Rechenwerkzeug: [`tools/rechner/funk.py`](https://github.com/ARB-Tester-DP-1/pag
 | Frequenz | 434,40 MHz (weg von der überfüllten 433,92 MHz) |
 | Sendeleistung | 9 dBm am Modul (mit 2,5-dBi-Antenne innerhalb 10 mW ERP) |
 | Empfang im Pager | getaktet mit CAD alle 2 s, **ca. 0,09 mA** im Mittel (korrigiert, vorher 0,6 mA) |
-| Verzögerung | bis ca. 2,5 s |
-| Kapazität | ca. 140 Alarme pro Stunde bei 10 % Duty Cycle |
+| Verzögerung | bis ca. 3 s |
+| Kapazität | ca. 120 Alarme pro Stunde bei 10 % Duty Cycle (volle 160 Zeichen) |
 | Sicherheit | **neu:** verschlüsselt und signiert (AES-128-CCM), Zähler gegen Wiederholung |
 
 ---
@@ -38,11 +38,12 @@ PL = Nutzlast in Byte, CRC = 1, IH = 0 (expliziter Kopf), DE = 1 bei Symbolen ü
 |---|---|
 | Symboldauer SF9 / 125 kHz | 4,096 ms |
 | Präambel für 2 s Schlafpause + 0,1 s Reserve | 513 Symbole ≈ 2,10 s |
-| Alarm, 76 Byte (Format unten) | **ca. 2,52 s** |
+| Alarm mit vollen 160 Zeichen, 180 Byte (Format unten) | **ca. 2,99 s** |
+| Alarm mit 64 Zeichen, 84 Byte | ca. 2,56 s |
 | Quittung, 20 Byte, kurze Präambel (8 Symbole) | ca. 0,19 s |
-| Alarme pro Stunde bei 10 % Duty Cycle | 142 (bei zweifachem Senden 71) |
+| Alarme pro Stunde bei 10 % Duty Cycle (180 Byte) | 120 (bei zweifachem Senden 60) |
 
-Die lange Präambel macht 83 % der Sendezeit aus. Das ist der Preis für den sparsamen Empfang.
+Die lange Präambel macht 70 % der Sendezeit aus (bei vollem Text). Das ist der Preis für den sparsamen Empfang.
 
 ---
 
@@ -115,14 +116,14 @@ Das alte Format (Klartext, nur CRC) wird ersetzt. Grund: Alarmtexte können Adre
 | 3–6 | Zähler | 32 Bit, steigt bei jedem Paket des Senders |
 | 7–10 | Nachrichtennummer | aus `msg_id` `JJJJMMTT-NNNN`: 16 Bit Tage seit 01.01.2020 + 16 Bit `NNNN` |
 | 11 | Flags | Bit 0 Priorität hoch, Bit 1 Wiederholung |
-| 12–67 | Text | **verschlüsselt**, max. 56 Byte, schon in CP437 umgewandelt |
-| 68–75 | Prüfwert | 8 Byte CCM-Tag |
+| 12–171 | Text | **verschlüsselt**, max. 160 Byte, schon in CP437 umgewandelt (1 Byte je Zeichen), Zeilenumbrüche als `\n` |
+| danach | Prüfwert | 8 Byte CCM-Tag |
 
 - **Verfahren:** AES-128-CCM (mbedTLS, im ESP32 mit Hardware-AES). Byte 0–11 sind lesbar, aber durch den Tag geschützt. Nur der Text ist verschlüsselt.
 - **Nonce (13 Byte):** Pager-Nummer, Zähler, Typ, Rest Nullen. Der Zähler wiederholt sich nie, damit ist jede Nonce eindeutig.
 - **Wiederholschutz:** Der Pager speichert den höchsten Zähler im NVS und verwirft alles mit kleinerem oder gleichem Zähler. Damit das Flash nicht leidet: nur jeden 16. Wert schreiben und beim Start 16 aufschlagen.
 - **Schlüssel:** einer pro Pager, 16 Byte, liegt in `secrets.h` (Pager) und in der `.env` des Senders. Nie im Repo.
-- **Länge:** Text 56 statt bisher 64 Byte. Das Display zeigt ohnehin nur 4 × 21 Zeichen auf einer Seite; längere Texte gehen über LTE-M.
+- **Länge:** Text bis 160 Byte, also genauso viel wie auf der Website. Ein echtes Einsatzbeispiel (Gruppe, Stufe, Ort, Beschreibung, Zusatz) hat ca. 100 Zeichen und wäre mit den ursprünglich geplanten 56 Byte abgeschnitten worden. Das Paket ist höchstens 180 Byte lang (LoRa erlaubt 255). Die geordneten Felder (`einsatz`) gehen nicht über Funk, nur der fertige Text.
 - **Quittung per Funk:** Typ 2, gleiche Kopfdaten, Text leer, 20 Byte. Der Sender (Netzstrom, Dauerempfang) braucht keine lange Präambel.
 
 ---

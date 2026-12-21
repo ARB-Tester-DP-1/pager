@@ -49,22 +49,43 @@ void displayInit(int sda, int scl) {
   oled.display();
 }
 
-// Gibt Text mit Wortumbruch aus, maximal 8 Zeilen
+// Gibt Text mit Wortumbruch aus, maximal 8 Zeilen.
+// Zeilenumbrüche (\n) im Text beginnen eine neue Zeile, \r wird ignoriert.
+// Passt der Text nicht, endet die letzte Zeile mit » (gleiche Regeln wie die
+// Vorschau auf der Website und im Simulator).
 void displayText(const char* text) {
-  String t = toCp437(text);
-  oled.clearDisplay();
-  int zeile = 0;
-  while (t.length() && zeile < ZEILEN) {
-    int len = min((int)t.length(), ZEICHEN_PRO_ZEILE);
-    if (len < (int)t.length()) {
-      int leer = t.lastIndexOf(' ', len);
-      if (leer > 0) len = leer;
+  String rest = toCp437(text);
+  rest.replace("\r", "");
+  String zeilen[ZEILEN];
+  int n = 0;
+  bool abgeschnitten = false;
+  while (rest.length()) {
+    int nl = rest.indexOf('\n');
+    String absatz = nl >= 0 ? rest.substring(0, nl) : rest;
+    rest = nl >= 0 ? rest.substring(nl + 1) : String();
+    absatz.trim();
+    while (absatz.length()) {
+      if (n == ZEILEN) { abgeschnitten = true; break; }
+      int len = min((int)absatz.length(), ZEICHEN_PRO_ZEILE);
+      if (len < (int)absatz.length()) {
+        int leer = absatz.lastIndexOf(' ', len);
+        if (leer > 0) len = leer;
+      }
+      zeilen[n++] = absatz.substring(0, len);
+      absatz = absatz.substring(len);
+      absatz.trim();
     }
-    oled.setCursor(0, zeile * 8);
-    oled.print(t.substring(0, len));
-    t = t.substring(len);
-    t.trim();
-    ++zeile;
+    if (abgeschnitten) break;
+  }
+  if (abgeschnitten) {
+    String& letzte = zeilen[ZEILEN - 1];
+    while ((int)letzte.length() < ZEICHEN_PRO_ZEILE - 1) letzte += ' ';
+    letzte = letzte.substring(0, ZEICHEN_PRO_ZEILE - 1) + (char)0xAF;  // » in CP437
+  }
+  oled.clearDisplay();
+  for (int i = 0; i < n; i++) {
+    oled.setCursor(0, i * 8);
+    oled.print(zeilen[i]);
   }
   oled.display();
 }

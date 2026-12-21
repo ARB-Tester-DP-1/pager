@@ -27,7 +27,35 @@ import time
 
 import paho.mqtt.client as mqtt
 
-FW = "sim-0.1.0"
+FW = "sim-0.2.0"
+DISPLAY_BREITE, DISPLAY_ZEILEN = 21, 8   # OLED 128×64, Textgröße 1
+
+
+def display_zeilen(text: str) -> list[str]:
+    """Bildet firmware/src/display.cpp nach: Umbruch an Leerzeichen, \\n = neue Zeile,
+    höchstens 8 Zeilen, bei Überlänge endet die letzte Zeile mit »."""
+    zeilen: list[str] = []
+    for absatz in text.replace("\r", "").split("\n"):
+        absatz = absatz.strip()
+        while absatz:
+            n = min(len(absatz), DISPLAY_BREITE)
+            if n < len(absatz):
+                leer = absatz.rfind(" ", 0, n + 1)
+                if leer > 0:
+                    n = leer
+            zeilen.append(absatz[:n])
+            absatz = absatz[n:].strip()
+    if len(zeilen) > DISPLAY_ZEILEN:
+        zeilen = zeilen[:DISPLAY_ZEILEN]
+        zeilen[-1] = zeilen[-1][:DISPLAY_BREITE - 1].ljust(DISPLAY_BREITE - 1) + "»"
+    return zeilen
+
+
+def display_kasten(text: str) -> str:
+    """Display als Kasten fürs Terminal."""
+    z = display_zeilen(text) or [""]
+    rand = "+" + "-" * (DISPLAY_BREITE + 2) + "+"
+    return "\n".join([rand] + [f"| {zeile.ljust(DISPLAY_BREITE)} |" for zeile in z] + [rand])
 
 
 def jetzt() -> str:
@@ -103,7 +131,7 @@ class Simulator:
         alarm = "!!! ALARM !!!" if n["prio"] == "hoch" else "Neue Nachricht"
         print("\n" + "=" * 48)
         print(f" 📳  {alarm}   [{n['msg_id']}]")
-        print(f"     {n['text']}")
+        print(display_kasten(n["text"]))
         print("=" * 48)
         if self.args.keine_quittung:
             return

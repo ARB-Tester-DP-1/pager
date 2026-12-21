@@ -265,3 +265,67 @@ def test_verwaltung_braucht_login_und_csrf(umgebung):
     anmelden(c)
     assert c.post("/benutzer/neu", data={"name": "x"}).status_code == 400
     assert c.post("/geraete/neu", data={"id": "p05"}).status_code == 400
+
+
+# --------------------------------------------------------------------------- Einsatzmeldung
+EINSATZ = {"gruppe": "Gemeinde Musterstadt", "stufe": "B2 Brand 2 Zimmerbrand", "ort": "Musterstraße 1",
+           "beschreibung": "Mehrfamilienhaus", "zusatz": "keine Personen in Gefahr"}
+
+
+def test_einsatz_geordnet_senden(umgebung):
+    app, mqtt, db = umgebung
+    c = app.test_client()
+    anmelden(c)
+    r = c.post("/senden", data={"geraet": "p01", "prio": "hoch", "art": "einsatz", **EINSATZ,
+                                "csrf": csrf(c, "/?art=einsatz")}, follow_redirects=True)
+    assert "Gesendet an p01" in r.get_data(as_text=True)
+    _, n, _ = mqtt.gesendet[0]
+    assert n["text"] == ("Gemeinde Musterstadt:\nB2 Brand 2 Zimmerbrand\nMusterstraße 1\n"
+                         "Mehrfamilienhaus\nkeine Personen in Gefahr")
+    assert n["einsatz"] == EINSATZ and n["prio"] == "hoch"
+    # zuletzt benutzte Werte werden als Vorschlag angeboten
+    html = c.get("/?art=einsatz").get_data(as_text=True)
+    assert '<option value="Gemeinde Musterstadt">' in html
+
+
+def test_einsatz_ohne_pflichtfelder(umgebung):
+    app, mqtt, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    r = c.post("/senden", data={"geraet": "p01", "prio": "hoch", "art": "einsatz", "gruppe": "G",
+                                "ort": "X", "csrf": csrf(c, "/")}, follow_redirects=True)
+    assert "Stufe und Ort" in r.get_data(as_text=True) and mqtt.gesendet == []
+
+
+def test_einsatz_leere_felder_und_doppelpunkt():
+    assert pager_app.einsatz_text({"gruppe": "G:", "stufe": "S", "ort": "O", "zusatz": ""}) == "G:\nS\nO"
+    assert pager_app.einsatz_text({"stufe": "  B1   Brand ", "ort": "O"}) == "B1 Brand\nO"
+
+
+def test_einsatz_zu_lang(umgebung):
+    app, mqtt, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    r = c.post("/senden", data={"geraet": "p01", "prio": "hoch", "art": "einsatz", "stufe": "S",
+                                "ort": "o" * 160, "csrf": csrf(c, "/")}, follow_redirects=True)
+    assert "jetzt 162" in r.get_data(as_text=True) and mqtt.gesendet == []
+
+
+def test_freitext_crlf_wird_normalisiert(umgebung):
+    app, mqtt, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "  a \r\n\r\nb\r\n",
+                            "csrf": csrf(c, "/")})
+    assert mqtt.gesendet[0][1]["text"] == "a\nb" and "einsatz" not in mqtt.gesendet[0][1]
+
+
+def test_alte_datenbank_wird_nachgeruestet(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "alt.db")
+    con = sqlite3.connect(db)
+    con.executescript(pager_app.SCHEMA.replace(",\n    einsatz_json TEXT", "").split("\n\n# ")[0])
+    con.close()
+    pager_app.db_anlegen(db, ["p01"])
+    spalten = [z[1] for z in sqlite3.connect(db).execute("PRAGMA table_info(nachrichten)")]
+    assert "einsatz_json" in spalten

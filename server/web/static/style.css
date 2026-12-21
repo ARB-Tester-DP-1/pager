@@ -26,3 +26,12 @@ details.karte { margin:.6rem 0; }
 details.karte summary { cursor:pointer; font-weight:600; }
 details.karte form { display:grid; gap:.5rem; margin-top:.6rem; }
 form.karte { margin-top:1rem; }
+.reiter { display:flex; gap:.4rem; margin-bottom:1rem; }
+.reiter a { padding:.4rem .9rem; border:1px solid var(--rand); border-radius:6px; color:var(--text); text-decoration:none; }
+.reiter a.aktiv { background:var(--akzent); border-color:var(--akzent); color:#fff; }
+.senden { display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-start; }
+.vorschau { display:grid; gap:.3rem; }
+#display { margin:0; padding:.6rem .7rem; background:#000; color:#9cf; border:3px solid #333; border-radius:6px;
+  font:14px/1.15 ui-monospace, Consolas, monospace; white-space:pre; min-height:calc(8 * 1.15em + 1.2rem); }
+.mehrzeilig { white-space:pre-line; }
+main a { color:var(--text); }

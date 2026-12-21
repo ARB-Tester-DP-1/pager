@@ -38,7 +38,7 @@ Der zweite, vom Mobilfunknetz unabhängige Weg: Protokoll, Funkpaket, getakteter
 | Text | max. 64 Byte | gekürzt, UTF-8 |
 | Prüfsumme | – | CRC macht das SX1278 selbst |
 
-Längerer Text kommt nur über LTE vollständig an. Über Funk erscheint er gekürzt mit „…“.
+In Version 1 kommt längerer Text nur über LTE vollständig an. Ab Version 2 trägt auch der Funk die vollen 160 Zeichen.
 
 ## Getakteter Empfang
 
@@ -124,7 +124,7 @@ SPI aktivieren: `sudo raspi-config` → *Interface Options* → *SPI* → *Yes*,
 | Max. Modulleistung | 12,15 dBm EIRP − 2,5 dBi Antennengewinn | **9 dBm** |
 | Symboldauer SF9 / 125 kHz | 2⁹ / 125 000 Hz | 4,096 ms |
 | Präambel | 2,1 s / 4,096 ms | **520 Symbole** |
-| Sendezeit pro Nachricht | Präambel + Daten | ca. 2,5 s |
-| Grenze bei 10 % Duty Cycle | 360 s / 2,5 s | ca. 140 Nachrichten pro Stunde |
+| Sendezeit pro Nachricht | Präambel + Daten (180 Byte) | ca. 3,0 s |
+| Grenze bei 10 % Duty Cycle | 360 s / 3,0 s | ca. 120 Nachrichten pro Stunde |
 
 Rechtliche Grundlagen: [Rechtliches](Rechtliches.md). Schrittweise Inbetriebnahme: [ANLEITUNG_C3, Phase 4](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG_C3.md#phase-4--433-mhz-funk).

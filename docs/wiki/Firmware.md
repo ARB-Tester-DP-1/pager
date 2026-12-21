@@ -21,7 +21,7 @@ Aufbau, Konfiguration und Build der Pager-Firmware für beide Hardware-Varianten
 | `include/version.h` | Firmware-Version (`FW_VERSION`) | fertig |
 | `include/akku.h` | Akkuspannung → Prozent (Kennlinie), Plausibilitätsprüfung | fertig, Kennlinie nach Messung anpassen |
 | `src/main.cpp` | WLAN, MQTT, Doppelerkennung, Quittung, entprellte Taster, Statusmeldung | Phase 1 fertig |
-| `src/display.cpp` | OLED, UTF-8 → CP437 (Umlaute), Wortumbruch | fertig |
+| `src/display.cpp` | OLED, UTF-8 → CP437 (Umlaute), Wortumbruch, Zeilenumbrüche, » bei Überlänge | fertig |
 | `src/alarm.cpp` | Motor- und LED-Muster, nicht blockierend, Auto-Stopp nach 60 s | fertig |
 | `src/pmu.cpp` | AXP2101: Laden, Akkuspannung, Modemversorgung (nur LilyGO) | fertig |
 | `src/lte.cpp` | Modem, MQTT über LTE | Gerüst |
