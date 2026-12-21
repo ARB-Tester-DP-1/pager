@@ -25,6 +25,7 @@ flowchart LR
 
 | | |
 |---|---|
+| 🌐 **[Projektwebseite](https://arb-tester-dp-1.github.io/pager/)** | Wiki und Anleitungen als durchsuchbare Webseite |
 | 📖 **[Wiki](docs/wiki/Home.md)** | vollständige Dokumentation: Architektur, Hardware, Firmware, MQTT-Protokoll, Server, Funk, Sicherheit, Fehlersuche, FAQ |
 | 🧪 **[Lokal testen](docs/LOKAL_TESTEN.md)** | Website + simulierter Pager auf dem eigenen PC, ganz ohne Hardware |
 | 🔧 **[Bauanleitung C3](docs/ANLEITUNG_C3.md)** | Variante mit Einzelbauteilen (ESP32-C3, später ESP32-S3 + Waveshare-Modem) |
@@ -32,7 +33,7 @@ flowchart LR
 | ⚖️ **[Welche Variante?](docs/ANLEITUNG.md)** | Vergleich und Entscheidungshilfe |
 | 🛒 **[Einkaufsliste](docs/Pager_Einkaufsliste.xlsx)** | Teile, Preise, Links, je Variante ein Blatt |
 
-Das Wiki liegt als Quelle in [`docs/wiki/`](docs/wiki) und wird automatisch ins GitHub-Wiki übertragen.
+Das Wiki liegt als Quelle in [`docs/wiki/`](docs/wiki) und wird automatisch ins GitHub-Wiki und auf die Projektwebseite übertragen. Fragen und Ideen: [Discussions](https://github.com/ARB-Tester-DP-1/pager/discussions).
 
 ## Stand
 

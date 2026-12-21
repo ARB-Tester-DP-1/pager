@@ -1,0 +1,14 @@
+title: "[Idee] "
+body:
+  - type: textarea
+    id: idee
+    attributes:
+      label: Idee
+      description: Was soll der Pager, die Website oder die Doku zusätzlich können?
+    validations:
+      required: true
+  - type: textarea
+    id: nutzen
+    attributes:
+      label: Wozu?
+      description: Welches Problem löst das?

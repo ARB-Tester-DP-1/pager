@@ -1,0 +1,31 @@
+title: "[Frage] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Danke für deine Frage! Schau vorher kurz in die [FAQ](https://github.com/ARB-Tester-DP-1/pager/wiki/FAQ) und die [Fehlersuche](https://github.com/ARB-Tester-DP-1/pager/wiki/Fehlersuche).
+  - type: dropdown
+    id: bereich
+    attributes:
+      label: Bereich
+      options: [Hardware, Firmware, Website / Server, Funk 433 MHz, Dokumentation, Sonstiges]
+    validations:
+      required: true
+  - type: dropdown
+    id: variante
+    attributes:
+      label: Hardware-Variante
+      options: [Variante C3, Variante LilyGO, noch keine / nur Simulator]
+  - type: textarea
+    id: frage
+    attributes:
+      label: Deine Frage
+      description: Was hast du vor, was hast du versucht, was ist passiert?
+    validations:
+      required: true
+  - type: textarea
+    id: ausgabe
+    attributes:
+      label: Ausgabe / Fehlermeldung (optional)
+      render: text

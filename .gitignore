@@ -24,3 +24,7 @@ Thumbs.db
 
 # Datenbank der Website
 *.db
+
+# Projektwebseite (MkDocs)
+_site_src/
+_site/

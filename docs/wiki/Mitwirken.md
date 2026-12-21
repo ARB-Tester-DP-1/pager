@@ -8,7 +8,8 @@ pager/
 ├── LICENSE                    # MIT
 ├── .github/workflows/
 │   ├── build.yml              # Firmware bauen, Tests
-│   └── wiki.yml               # docs/wiki → GitHub-Wiki
+│   ├── wiki.yml               # docs/wiki → GitHub-Wiki
+│   └── pages.yml              # docs → Projektwebseite (MkDocs)
 ├── docs/
 │   ├── wiki/                  # Quelle dieses Wikis
 │   ├── ANLEITUNG.md           # Variantenvergleich
@@ -49,4 +50,27 @@ pager/
 1. Datei in `docs/wiki/` ändern oder neu anlegen. Dateiname = Seitenname, Leerzeichen als `-`.
 2. Links zwischen Wiki-Seiten als `[Text](Seitenname.md)` schreiben. Der Wiki-Workflow entfernt beim Übertragen die Endung `.md`, damit die Links in beiden Ansichten funktionieren.
 3. Neue Seite in `_Sidebar.md` und `Home.md` eintragen.
-4. Pushen. Der Workflow „Wiki“ überträgt alles ins GitHub-Wiki.
+4. Pushen. Der Workflow „Wiki“ überträgt alles ins GitHub-Wiki, der Workflow „Pages“ baut die Projektwebseite.
+
+## Projektwebseite lokal ansehen
+
+```bash
+pip install -r .github/requirements-pages.txt
+python .github/scripts/pages_prep.py
+mkdocs serve          # → http://127.0.0.1:8000
+```
+
+## Arbeiten mit Branch-Schutz
+
+`main` ist geschützt: Änderungen kommen über einen **Pull Request**, und alle Prüfungen müssen grün sein.
+
+```bash
+git switch -c mein-thema
+# ändern, committen
+git push -u origin mein-thema
+# auf GitHub Pull Request öffnen, Prüfungen abwarten, mergen
+```
+
+## Fragen und Ideen
+
+Über [Discussions](https://github.com/ARB-Tester-DP-1/pager/discussions), Kategorien „Q&A“ und „Ideas“ haben Vorlagen.
