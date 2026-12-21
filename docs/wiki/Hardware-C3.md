@@ -54,10 +54,10 @@ I_LED = (3,3 V − 2,0 V) / 220 Ω ≈ 6 mA   (rote LED, Flussspannung ca. 2 V)
 | aus | nichts Neues |
 
 ### Taster (2 Stück, 6 × 6 mm)
-| Taster | Kurz drücken | Lang drücken (2 s) |
+| Taster | Kurz drücken | Lang drücken (1 s) |
 |---|---|---|
 | 1 | Alarm stoppen und quittieren | Display ein/aus |
-| 2 | nächste Nachricht | Statusseite (Akku, Signal, Verbindung) |
+| 2 | nächste Seite der Meldung (später: nach der letzten Seite die vorige Meldung) | Statusseite (Akku, Signal, Verbindung), geplant |
 
 Beide schalten gegen GND. Der **interne Pull-up** des ESP32 hält den Pin im Ruhezustand auf HIGH, gedrückt wird er LOW. Entprellung in der Software (ca. 30 ms). Taster 1 dient auch als Weckquelle aus dem Schlaf.
 

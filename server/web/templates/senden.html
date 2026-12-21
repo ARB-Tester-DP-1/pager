@@ -35,7 +35,7 @@
 </form>
 <div class="vorschau">
   <small>So sieht es auf dem Pager aus <span id="zaehler"></span></small>
-  <pre id="display" aria-label="Display-Vorschau"></pre>
+  <div id="seiten" aria-label="Display-Vorschau"></div>
 </div>
 </div>
 
@@ -43,12 +43,12 @@
 {% include "_tabelle.html" with context %}
 
 <script>
-// Gleiche Regeln wie firmware/src/display.cpp: 21 Zeichen × 8 Zeilen, Umbruch an Leerzeichen
-const BREITE = 21, ZEILEN = 8, MAX = {{ max_text }};
+// Gleiche Regeln wie firmware/src/display.cpp: Kopfzeile + 7 Zeilen à 21 Zeichen, seitenweise blättern
+const BREITE = 21, TEXTZEILEN = 7, MAX = {{ max_text }};
 const art = "{{ art }}";
 const felder = {{ felder | map(attribute=0) | list | tojson }};
+const f = document.getElementById("formular");
 function text() {
-  const f = document.getElementById("formular");
   if (art === "frei") {
     return f.text.value.replace(/\r/g, "").split("\n").map(z => z.trim()).filter(Boolean).join("\n");
   }
@@ -61,6 +61,7 @@ function text() {
 function umbrechen(t) {
   const aus = [];
   for (let absatz of t.split("\n")) {
+    absatz = absatz.trim();
     while (absatz.length) {
       let n = Math.min(absatz.length, BREITE);
       if (n < absatz.length) { const l = absatz.lastIndexOf(" ", n); if (l > 0) n = l; }
@@ -70,16 +71,33 @@ function umbrechen(t) {
   }
   return aus;
 }
+function kopf(seite, anzahl) {
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  const k = `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}.${p(d.getMonth() + 1)}.`.padEnd(BREITE).split("");
+  if (f.querySelector("input[name=prio]:checked")?.value === "hoch") k[17] = "!";
+  if (seite > 0) k[19] = "▲";
+  if (seite < anzahl - 1) k[20] = "▼";
+  return k.join("");
+}
 function zeigen() {
   const t = text(), z = umbrechen(t);
-  const sichtbar = z.slice(0, ZEILEN);
-  if (z.length > ZEILEN) sichtbar[ZEILEN - 1] = sichtbar[ZEILEN - 1].slice(0, BREITE - 1).padEnd(BREITE - 1) + "»";
-  document.getElementById("display").textContent = sichtbar.map(s => s.padEnd(BREITE)).join("\n") || " ".repeat(BREITE);
+  const anzahl = Math.max(1, Math.ceil(z.length / TEXTZEILEN));
+  const box = document.getElementById("seiten");
+  box.replaceChildren();
+  for (let s = 0; s < anzahl; s++) {
+    const pre = document.createElement("pre");
+    pre.className = "display";
+    const kz = document.createElement("span");
+    kz.className = "kopf";
+    kz.textContent = kopf(s, anzahl);
+    pre.append(kz, "\n" + z.slice(s * TEXTZEILEN, (s + 1) * TEXTZEILEN).map(x => x.padEnd(BREITE)).join("\n"));
+    box.append(pre);
+  }
   const zz = document.getElementById("zaehler");
-  zz.textContent = `· ${t.length}/${MAX} Zeichen · ${z.length}/${ZEILEN} Zeilen`;
-  zz.className = (t.length > MAX || z.length > ZEILEN) ? "hoch" : "";
+  zz.textContent = `· ${t.length}/${MAX} Zeichen · ${anzahl} ${anzahl === 1 ? "Seite" : "Seiten"}`;
+  zz.className = t.length > MAX ? "hoch" : "";
 }
-document.getElementById("formular").addEventListener("input", zeigen);
+f.addEventListener("input", zeigen);
 zeigen();
 </script>
 {% endblock %}

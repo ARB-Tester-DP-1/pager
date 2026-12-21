@@ -21,7 +21,7 @@ Aufbau, Konfiguration und Build der Pager-Firmware für beide Hardware-Varianten
 | `include/version.h` | Firmware-Version (`FW_VERSION`) | fertig |
 | `include/akku.h` | Akkuspannung → Prozent (Kennlinie), Plausibilitätsprüfung | fertig, Kennlinie nach Messung anpassen |
 | `src/main.cpp` | WLAN, MQTT, Doppelerkennung, Quittung, entprellte Taster, Statusmeldung | Phase 1 fertig |
-| `src/display.cpp` | OLED, UTF-8 → CP437 (Umlaute), Wortumbruch, Zeilenumbrüche, » bei Überlänge | fertig |
+| `src/display.cpp` | OLED, UTF-8 → CP437 (Umlaute), Kopfzeile (Uhrzeit, Datum, ! bei hoher Priorität, ▲▼), Wortumbruch, Zeilenumbrüche, Blättern in Seiten zu 7 Zeilen | fertig |
 | `src/alarm.cpp` | Motor- und LED-Muster, nicht blockierend, Auto-Stopp nach 60 s | fertig |
 | `src/pmu.cpp` | AXP2101: Laden, Akkuspannung, Modemversorgung (nur LilyGO) | fertig |
 | `src/lte.cpp` | Modem, MQTT über LTE | Gerüst |
@@ -72,8 +72,9 @@ Die Pins stehen in `include/board.h`. Die Umgebung `lilygo-t-sim7080g-s3` setzt 
 |---|---|
 | Nachricht auf `pager/<id>/alarm` | JSON prüfen, `msg_id` gegen die letzten 20 prüfen, Text anzeigen, Alarm starten |
 | ungültiges JSON, kein Objekt, keine `msg_id` | verwerfen, Meldung im seriellen Monitor |
-| Taster 1 | Alarm stoppen, Quittung auf `pager/<id>/ack` |
-| Taster 2 | Display ein/aus |
+| Taster 1 kurz | Alarm stoppen, Quittung auf `pager/<id>/ack` |
+| Taster 1 lang (1 s) | Display ein/aus |
+| Taster 2 kurz | nächste Seite, nach der letzten wieder die erste; schaltet ein ausgeschaltetes Display ein |
 | Alarm 60 s ohne Reaktion | Motor und LED aus, Nachricht bleibt offen |
 | WLAN weg | automatische Neuverbindung |
 | MQTT weg | Neuverbindung alle 5 s, persistente Sitzung (Broker liefert nach) |

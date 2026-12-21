@@ -455,7 +455,7 @@ Jeden Zustand mindestens 30 s, Mittelwert ins [Messprotokoll](ANLEITUNG_C3.md#an
 | Zustand | So herstellen |
 |---|---|
 | Bereit, WLAN verbunden, Display an | Firmware Phase 1 |
-| Bereit, WLAN verbunden, Display aus | Taster 2 |
+| Bereit, WLAN verbunden, Display aus | Taster 1 lang |
 | Alarm | Nachricht senden |
 | Light Sleep, Modem aus | Testcode 2.3 |
 

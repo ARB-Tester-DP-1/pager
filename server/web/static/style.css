@@ -31,7 +31,9 @@ form.karte { margin-top:1rem; }
 .reiter a.aktiv { background:var(--akzent); border-color:var(--akzent); color:#fff; }
 .senden { display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-start; }
 .vorschau { display:grid; gap:.3rem; }
-#display { margin:0; padding:.6rem .7rem; background:#000; color:#9cf; border:3px solid #333; border-radius:6px;
+#seiten { display:grid; gap:.5rem; }
+.display { margin:0; padding:.6rem .7rem; background:#000; color:#9cf; border:3px solid #333; border-radius:6px;
   font:14px/1.15 ui-monospace, Consolas, monospace; white-space:pre; min-height:calc(8 * 1.15em + 1.2rem); }
+.display .kopf { background:#9cf; color:#000; }
 .mehrzeilig { white-space:pre-line; }
 main a { color:var(--text); }
