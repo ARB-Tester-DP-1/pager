@@ -1099,7 +1099,10 @@ Damit der Name aus `MQTT_HOST` am Pi auf den Pi selbst zeigt, in `/etc/hosts` ei
 ```ini
 [Unit]
 Description=Pager Website
-After=network-online.target mosquitto.service
+# erst nach dem Zeitabgleich: der Pi hat keine Uhrenbatterie, und das Nachsenden nach dem
+# Start rechnet mit dem Alter der Meldungen
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target mosquitto.service
 
 [Service]
 User=pi
@@ -1114,6 +1117,8 @@ WantedBy=multi-user.target
 ```
 
 ```bash
+# time-sync.target gilt erst als erreicht, wenn die Uhr wirklich gestellt ist
+sudo systemctl enable systemd-time-wait-sync
 sudo systemctl daemon-reload
 sudo systemctl enable --now pager-web
 ```

@@ -30,7 +30,7 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | offen | der Broker hat die Meldung angenommen (PUBACK), der Pager hat noch nicht quittiert |
 | quittiert | Quittung vom Pager ist da, mit Zeit und Weg |
 
-Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“. Nachgesendet werden nach einem Neustart nur Meldungen, die vor dem Start angelegt und noch nicht quittiert wurden; das Alter wird als Zeitpunkt verglichen, damit die Zeitumstellung nicht stört.
+Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“. Nachgesendet werden nach einem Neustart nur Meldungen, die vor dem Start angelegt und noch nicht quittiert wurden; das Alter wird als Zeitpunkt verglichen, damit die Zeitumstellung nicht stört. Liegt eine Meldung mehr als 2 min „in der Zukunft“, stimmte die Uhr nicht (der Pi hat keine Uhrenbatterie); sie wird dann nicht nachgesendet, sondern „nicht gesendet“. Der Dienst startet deshalb erst nach dem Zeitabgleich (`time-sync.target`).
 
 **Kaputte Daten vom Pager:** Quittungen und Status werden geprüft (Größe bis 2 KB, `msg_id` im Format `JJJJMMTT-NNNN`, nur bekannte Statusfelder mit passendem Typ). Ungültiges wird protokolliert und verworfen. Ein Fehler beim Verarbeiten beendet nie die MQTT-Verbindung; ist die Datenbank kurz gesperrt, werden das Speichern einer Broker-Bestätigung, einer Quittung oder eines Status und das Nachsenden nach dem Start wiederholt (bis gut 8 min). Nur kaputte Daten werden verworfen. Die Anzeige „Broker verbunden“ prüft auch, ob der MQTT-Thread noch läuft.
 

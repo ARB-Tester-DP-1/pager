@@ -209,6 +209,7 @@ def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None)
     return json.dumps(daten, ensure_ascii=False)
 
 
+ZUKUNFT_TOLERANZ_S = 120  # so weit darf eine Meldung „in der Zukunft“ liegen (Uhr leicht verstellt)
 NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
 
 
@@ -240,7 +241,9 @@ def wartende_uebernehmen(pfad: str, bis_rowid: int,
                 continue
             if z["quittiert"]:
                 con.execute("UPDATE nachrichten SET zustand = 'gesendet' WHERE msg_id = ?", (z["msg_id"],))
-            elif (jetzt_ - angelegt).total_seconds() > max_alter_s:
+            elif not -ZUKUNFT_TOLERANZ_S <= (jetzt_ - angelegt).total_seconds() <= max_alter_s:
+                # zu alt, oder deutlich „aus der Zukunft“: dann stimmte die Uhr nicht (Pi ohne
+                # Uhrenbatterie nach Stromausfall), und das Alter ist unbekannt
                 zu_alt.append(z["msg_id"])
             else:
                 nachsenden.append(z)
