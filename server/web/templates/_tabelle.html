@@ -7,7 +7,7 @@
     <tr>
       <td>{{ n.gesendet[11:16] }}<br><small>{{ n.gesendet[8:10] }}.{{ n.gesendet[5:7] }}.</small></td>
       <td>{{ n.geraet }}{% if n.prio == 'hoch' %} <span class="hoch">!</span>{% endif %}</td>
-      <td>{{ n.text }}<br><small>{{ n.msg_id }} · {{ n.absender }}</small></td>
+      <td><span class="mehrzeilig">{{ n.text }}</span><br><small>{{ n.msg_id }} · {{ n.absender }}</small></td>
       <td>{% if n.quittiert %}<span class="ok">✔ quittiert</span><br><small>{{ n.quittiert[11:16] }} · {{ n.via }}</small>{% else %}<span class="offen">gesendet</span>{% endif %}</td>
     </tr>
   {% endfor %}

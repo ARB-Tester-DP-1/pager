@@ -56,9 +56,19 @@ CREATE TABLE IF NOT EXISTS nachrichten (
     absender    TEXT NOT NULL,
     gesendet    TEXT NOT NULL,
     quittiert   TEXT,
-    via         TEXT
+    via         TEXT,
+    einsatz_json TEXT                      -- nur bei geordneten Einsatzmeldungen
 );
 """
+
+# Felder einer geordneten Einsatzmeldung, in der Reihenfolge der Zeilen auf dem Pager
+EINSATZ_FELDER = [
+    ("gruppe", "Gruppe", "Gemeinde Musterstadt"),
+    ("stufe", "Stufe / Stichwort", "B2 Brand 2 Zimmerbrand"),
+    ("ort", "Ort", "Musterstraße 1"),
+    ("beschreibung", "Beschreibung", "Mehrfamilienhaus"),
+    ("zusatz", "Zusatz", "keine Personen in Gefahr"),
+]
 
 
 # --------------------------------------------------------------------------- Konfiguration
@@ -89,8 +99,29 @@ def db_verbinden(pfad: str) -> sqlite3.Connection:
 def db_anlegen(pfad: str, geraete: list[str]) -> None:
     with db_verbinden(pfad) as con:
         con.executescript(SCHEMA)
+        # ältere Datenbanken nachrüsten
+        spalten = {z["name"] for z in con.execute("PRAGMA table_info(nachrichten)")}
+        if "einsatz_json" not in spalten:
+            con.execute("ALTER TABLE nachrichten ADD COLUMN einsatz_json TEXT")
         for gid in geraete:
             con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (gid,))
+
+
+def text_normalisieren(text: str) -> str:
+    """Zeilenumbrüche vereinheitlichen (Browser schicken \\r\\n), Leerzeilen und Ränder entfernen."""
+    zeilen = [z.strip() for z in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return "\n".join(z for z in zeilen if z)
+
+
+def einsatz_text(einsatz: dict) -> str:
+    """Baut aus den Feldern den Text für den Pager, eine Zeile je Feld, wie bei echten Meldungen."""
+    zeilen = []
+    for schluessel, _, _ in EINSATZ_FELDER:
+        wert = " ".join(str(einsatz.get(schluessel, "")).split())
+        if not wert:
+            continue
+        zeilen.append(wert + ":" if schluessel == "gruppe" and not wert.endswith(":") else wert)
+    return "\n".join(zeilen)
 
 
 def neue_msg_id(con: sqlite3.Connection) -> str:
@@ -318,36 +349,61 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     def start():
         geraete = db().execute("SELECT id, bezeichnung FROM geraete ORDER BY id").fetchall()
         letzte = db().execute("SELECT * FROM nachrichten ORDER BY gesendet DESC LIMIT 5").fetchall()
-        return render_template("senden.html", geraete=geraete, letzte=letzte, max_text=MAX_TEXT)
+        # Vorschläge: zuletzt benutzte Werte je Feld (aus den eigenen Meldungen, nichts Vorgegebenes)
+        vorschlaege = {k: [] for k, _, _ in EINSATZ_FELDER}
+        for z in db().execute("SELECT einsatz_json FROM nachrichten WHERE einsatz_json IS NOT NULL "
+                              "ORDER BY gesendet DESC LIMIT 100"):
+            try:
+                e = json.loads(z["einsatz_json"])
+            except ValueError:
+                continue
+            for k in vorschlaege:
+                if e.get(k) and e[k] not in vorschlaege[k] and len(vorschlaege[k]) < 10:
+                    vorschlaege[k].append(e[k])
+        return render_template("senden.html", geraete=geraete, letzte=letzte, max_text=MAX_TEXT,
+                               felder=EINSATZ_FELDER, vorschlaege=vorschlaege,
+                               art="einsatz" if request.args.get("art") == "einsatz" else "frei")
 
     @app.route("/senden", methods=["POST"])
     @login_noetig
     def senden():
         geraet = request.form.get("geraet", "")
         prio = request.form.get("prio", "normal")
-        text = request.form.get("text", "").strip()
+        art = request.form.get("art", "frei")
+        einsatz = None
+        if art == "einsatz":
+            einsatz = {k: " ".join(request.form.get(k, "").split()) for k, _, _ in EINSATZ_FELDER}
+            einsatz = {k: v for k, v in einsatz.items() if v}
+            text = einsatz_text(einsatz)
+        else:
+            text = text_normalisieren(request.form.get("text", ""))
         con = db()
         if not con.execute("SELECT 1 FROM geraete WHERE id = ?", (geraet,)).fetchone():
             flash("Unbekanntes Gerät", "fehler")
         elif prio not in ("normal", "hoch"):
             flash("Ungültige Priorität", "fehler")
+        elif einsatz is not None and not (einsatz.get("stufe") and einsatz.get("ort")):
+            flash("Einsatzmeldung braucht mindestens Stufe und Ort", "fehler")
         elif not text or len(text) > MAX_TEXT:
-            flash(f"Text muss 1 bis {MAX_TEXT} Zeichen haben", "fehler")
+            flash(f"Text muss 1 bis {MAX_TEXT} Zeichen haben (jetzt {len(text)})", "fehler")
         else:
             msg_id = neue_msg_id(con)
             zeit = jetzt()
-            nutzlast = json.dumps({"msg_id": msg_id, "time": zeit, "prio": prio, "text": text},
-                                  ensure_ascii=False)
-            if app.extensions["mqtt"].publish(f"pager/{geraet}/alarm", nutzlast, qos=1):
+            daten = {"msg_id": msg_id, "time": zeit, "prio": prio, "text": text}
+            if einsatz:
+                daten["einsatz"] = einsatz
+            if app.extensions["mqtt"].publish(f"pager/{geraet}/alarm",
+                                              json.dumps(daten, ensure_ascii=False), qos=1):
                 con.execute(
-                    "INSERT INTO nachrichten(msg_id, geraet, prio, text, absender, gesendet) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (msg_id, geraet, prio, text, session["benutzer"], zeit))
+                    "INSERT INTO nachrichten(msg_id, geraet, prio, text, absender, gesendet, einsatz_json) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (msg_id, geraet, prio, text, session["benutzer"], zeit,
+                     json.dumps(einsatz, ensure_ascii=False) if einsatz else None))
                 con.commit()
                 flash(f"Gesendet an {geraet} ({msg_id})", "ok")
             else:
                 flash("Broker nicht erreichbar, Nachricht nicht gesendet", "fehler")
-        return redirect(url_for("start"))
+        return redirect(url_for("start", art=art))
 
     @app.route("/verlauf")
     @login_noetig

@@ -7,11 +7,13 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | Seite | Pfad | Funktion |
 |---|---|---|
 | Anmelden | `/login` | Benutzername + Passwort |
-| Senden | `/` | Gerät, Priorität (normal/hoch), Text bis 160 Zeichen; zeigt die letzten 5 Nachrichten |
+| Senden | `/` | Reiter **Einsatz** (geordnet: Gruppe, Stufe/Stichwort, Ort, Beschreibung, Zusatz; Stufe und Ort Pflicht) oder **Freitext** (bis 160 Zeichen, Zeilenumbrüche erlaubt). Daneben eine Live-Vorschau des Pager-Displays (21 × 8 Zeichen) mit Zähler; zeigt die letzten 5 Nachrichten |
 | Verlauf | `/verlauf` | letzte 200 Nachrichten mit Status „gesendet“ / „✔ quittiert“, Zeit und Weg der Quittung |
 | Geräte | `/geraete` | je Pager: online/offline, Alter der letzten Meldung, Akku (rot unter 20 %), Signal, Weg (WLAN/LTE-M), Firmware. Darunter: Gerät anlegen, umbenennen, löschen |
 | Benutzer | `/benutzer` | Benutzer anlegen und löschen, eigenes Passwort ändern |
 | Abmelden | `POST /logout` | Sitzung beenden |
+
+**Einsatzmeldung:** Jedes Feld wird eine eigene Zeile auf dem Pager, die Gruppe bekommt einen Doppelpunkt. Leere Felder fallen weg. Die Felder bieten die zuletzt benutzten Werte als Vorschlag an (aus den eigenen gesendeten Meldungen, nichts ist fest vorgegeben). Priorität steht bei Einsätzen auf „hoch“.
 
 **Online/offline:** Der Pager meldet sich alle 30 min. Kam länger als 65 min (zwei verpasste Meldungen + 5 min) nichts, steht er auf „offline“.
 

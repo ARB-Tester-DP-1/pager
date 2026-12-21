@@ -1,8 +1,14 @@
 {% extends "base.html" %}
 {% block inhalt %}
 <h1>Nachricht senden</h1>
-<form method="post" action="{{ url_for('senden') }}" class="karte">
+<nav class="reiter">
+  <a href="{{ url_for('start', art='einsatz') }}" class="{{ 'aktiv' if art == 'einsatz' }}">Einsatz</a>
+  <a href="{{ url_for('start') }}" class="{{ 'aktiv' if art == 'frei' }}">Freitext</a>
+</nav>
+<div class="senden">
+<form method="post" action="{{ url_for('senden') }}" class="karte" id="formular">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="art" value="{{ art }}">
   <label>An
     <select name="geraet">
       {% for g in geraete %}<option value="{{ g.id }}">{{ g.id }}{% if g.bezeichnung %} – {{ g.bezeichnung }}{% endif %}</option>{% endfor %}
@@ -10,15 +16,70 @@
   </label>
   <fieldset>
     <legend>Priorität</legend>
-    <label class="inline"><input type="radio" name="prio" value="normal" checked> normal</label>
-    <label class="inline"><input type="radio" name="prio" value="hoch"> hoch</label>
+    <label class="inline"><input type="radio" name="prio" value="normal" {{ 'checked' if art == 'frei' }}> normal</label>
+    <label class="inline"><input type="radio" name="prio" value="hoch" {{ 'checked' if art == 'einsatz' }}> hoch</label>
   </fieldset>
-  <label>Text <small>(max. {{ max_text }} Zeichen)</small>
-    <textarea name="text" maxlength="{{ max_text }}" rows="4" required></textarea>
+  {% if art == 'einsatz' %}
+    {% for k, titel, beispiel in felder %}
+    <label>{{ titel }}{% if k in ('stufe', 'ort') %} <small>(Pflicht)</small>{% endif %}
+      <input name="{{ k }}" list="v_{{ k }}" placeholder="z. B. {{ beispiel }}" maxlength="{{ max_text }}" autocomplete="off" {{ 'required' if k in ('stufe', 'ort') }}>
+      <datalist id="v_{{ k }}">{% for v in vorschlaege[k] %}<option value="{{ v }}">{% endfor %}</datalist>
+    </label>
+    {% endfor %}
+  {% else %}
+  <label>Text <small>(max. {{ max_text }} Zeichen, Zeilenumbrüche erlaubt)</small>
+    <textarea name="text" maxlength="{{ max_text }}" rows="5" required></textarea>
   </label>
+  {% endif %}
   <button>Senden</button>
 </form>
+<div class="vorschau">
+  <small>So sieht es auf dem Pager aus <span id="zaehler"></span></small>
+  <pre id="display" aria-label="Display-Vorschau"></pre>
+</div>
+</div>
 
 <h2>Zuletzt gesendet</h2>
 {% include "_tabelle.html" with context %}
+
+<script>
+// Gleiche Regeln wie firmware/src/display.cpp: 21 Zeichen × 8 Zeilen, Umbruch an Leerzeichen
+const BREITE = 21, ZEILEN = 8, MAX = {{ max_text }};
+const art = "{{ art }}";
+const felder = {{ felder | map(attribute=0) | list | tojson }};
+function text() {
+  const f = document.getElementById("formular");
+  if (art === "frei") {
+    return f.text.value.replace(/\r/g, "").split("\n").map(z => z.trim()).filter(Boolean).join("\n");
+  }
+  return felder.map(k => {
+    let w = f[k].value.trim().replace(/\s+/g, " ");
+    if (w && k === "gruppe" && !w.endsWith(":")) w += ":";
+    return w;
+  }).filter(Boolean).join("\n");
+}
+function umbrechen(t) {
+  const aus = [];
+  for (let absatz of t.split("\n")) {
+    while (absatz.length) {
+      let n = Math.min(absatz.length, BREITE);
+      if (n < absatz.length) { const l = absatz.lastIndexOf(" ", n); if (l > 0) n = l; }
+      aus.push(absatz.slice(0, n));
+      absatz = absatz.slice(n).trim();
+    }
+  }
+  return aus;
+}
+function zeigen() {
+  const t = text(), z = umbrechen(t);
+  const sichtbar = z.slice(0, ZEILEN);
+  if (z.length > ZEILEN) sichtbar[ZEILEN - 1] = sichtbar[ZEILEN - 1].slice(0, BREITE - 1).padEnd(BREITE - 1) + "»";
+  document.getElementById("display").textContent = sichtbar.map(s => s.padEnd(BREITE)).join("\n") || " ".repeat(BREITE);
+  const zz = document.getElementById("zaehler");
+  zz.textContent = `· ${t.length}/${MAX} Zeichen · ${z.length}/${ZEILEN} Zeilen`;
+  zz.className = (t.length > MAX || z.length > ZEILEN) ? "hoch" : "";
+}
+document.getElementById("formular").addEventListener("input", zeigen);
+zeigen();
+</script>
 {% endblock %}

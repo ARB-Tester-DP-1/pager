@@ -21,6 +21,36 @@ Themen, Nachrichtenformate und Zustellregeln zwischen Website, Pager und Funksen
 }
 ```
 
+**Einsatzmeldung** (geordnet, Beispiel mit erfundenen Daten):
+
+```json
+{
+  "msg_id": "20261221-0002",
+  "time": "2026-12-21T21:00:00+01:00",
+  "prio": "hoch",
+  "text": "Gemeinde Musterstadt:\nB2 Brand 2 Zimmerbrand\nMusterstraße 1\nMehrfamilienhaus\nkeine Personen in Gefahr",
+  "einsatz": {
+    "gruppe": "Gemeinde Musterstadt",
+    "stufe": "B2 Brand 2 Zimmerbrand",
+    "ort": "Musterstraße 1",
+    "beschreibung": "Mehrfamilienhaus",
+    "zusatz": "keine Personen in Gefahr"
+  }
+}
+```
+
+Auf dem Display (21 × 8 Zeichen):
+
+```
+Gemeinde Musterstadt:
+B2 Brand 2
+Zimmerbrand
+Musterstraße 1
+Mehrfamilienhaus
+keine Personen in
+Gefahr
+```
+
 **Quittung** (`pager/p01/ack`):
 
 ```json
@@ -58,7 +88,8 @@ Themen, Nachrichtenformate und Zustellregeln zwischen Website, Pager und Funksen
 | `msg_id` | Text | ja | eindeutig, Format `JJJJMMTT-NNNN` (laufende Nummer pro Tag) |
 | `time` | ISO 8601 | nein | Sendezeit mit Zeitzone |
 | `prio` | `normal` \| `hoch` | nein, Standard `normal` | steuert Vibrationsmuster |
-| `text` | Text, UTF-8 | ja | max. 160 Zeichen (Website), über Funk max. 64 Byte |
+| `text` | Text, UTF-8 | ja | max. 160 Zeichen, Zeilenumbrüche als `\n` (beginnen auf dem Display eine neue Zeile). Über Funk gleiche Länge |
+| `einsatz` | Objekt | nein | nur bei geordneten Einsatzmeldungen: `gruppe`, `stufe`, `ort`, `beschreibung`, `zusatz` (leere Felder fehlen). `text` enthält dieselben Angaben schon fertig, eine Zeile je Feld. Pager, die `einsatz` nicht kennen, zeigen einfach `text` |
 
 **Quittung (`pager/<id>/ack`)**
 
