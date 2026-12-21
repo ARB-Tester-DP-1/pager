@@ -7,8 +7,10 @@
 #define WIFI_PASSWORD  "dein-passwort"
 
 // MQTT-Broker (Raspberry Pi 4)
-#define MQTT_HOST      "pager.example.dyndns.org"
-#define MQTT_PORT      8883
+// Phase 1: IP des Pi im Heimnetz und Port 1883 (ohne TLS)
+// ab Phase 3: DynDNS-Name und Port 8883 (TLS)
+#define MQTT_HOST      "192.168.178.50"
+#define MQTT_PORT      1883
 #define MQTT_USER      "p01"
 #define MQTT_PASSWORD  "geheim"
 #define PAGER_ID       "p01"
