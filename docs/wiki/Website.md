@@ -19,7 +19,18 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 
 **Geräte verwalten:** Die ID muss genau der `PAGER_ID` in `secrets.h` entsprechen (1–16 Zeichen, `a–z`, `0–9`, `_`, `-`), weil sie Teil des MQTT-Themas ist. Ein Gerät mit Nachrichten im Verlauf lässt sich nicht löschen, damit der Verlauf vollständig bleibt. Meldet sich ein unbekannter Pager mit gültiger ID, wird er automatisch angelegt.
 
-**Benutzer:** Alle Benutzer haben dieselben Rechte. Den eigenen Zugang kann man nicht löschen. Ein gelöschter Benutzer verliert sofort den Zugang, auch wenn er noch angemeldet ist.
+**Benutzer und Rollen:** Alle Benutzer dürfen Meldungen senden und das eigene Passwort ändern. Benutzer anlegen, löschen und zu Administratoren machen dürfen nur **Administratoren**. Der erste Benutzer und jeder über `create-user` angelegte ist Administrator; mindestens einer bleibt immer. Den eigenen Zugang kann man nicht löschen. Ein gelöschter Benutzer verliert sofort den Zugang, auch wenn er noch angemeldet ist.
+
+**Zustand einer Meldung:** Jede Meldung wird **zuerst gespeichert** (eigene `msg_id` für jeden Versuch, vergeben in einer Datenbank-Transaktion) und dann gesendet.
+
+| Zustand im Verlauf | Bedeutung |
+|---|---|
+| nicht gesendet | Broker war nicht erreichbar, die Meldung wurde nicht abgeschickt und wird auch nicht nachgesendet |
+| wartet | an den MQTT-Client übergeben, der Broker hat noch nicht bestätigt (z. B. Verbindung brach genau beim Senden ab; wird automatisch nachgesendet) |
+| offen | der Broker hat die Meldung angenommen (PUBACK), der Pager hat noch nicht quittiert |
+| quittiert | Quittung vom Pager ist da, mit Zeit und Weg |
+
+**Status vom Broker gespeichert (retain):** Beim Verbinden liefert der Broker den zuletzt gespeicherten Status jedes Pagers. Die Werte (Akku usw.) werden übernommen, „zuletzt gesehen“ ändert sich dadurch aber nicht. Sonst stünde ein seit Wochen stiller Pager nach jedem Neustart der Website eine Stunde lang auf „online“.
 
 **Aussehen:** hell und schlicht wie eine kommunale Webseite: Schrift Barlow Condensed (SIL Open Font License, lokal in `static/fonts/` eingebunden, keine Anfragen an Google Fonts), Überschriften in Versalien, warme Grautöne, gedecktes Rot als Akzent. Die Display-Vorschau ist einem LCD-Meldeempfänger nachempfunden. Aufbau jeder Seite: Servicezeile (Broker-Status, angemeldeter Benutzer, Abmelden), Kopf mit Hauptmenü, Seitentitel mit Brotkrumen und kurzer Einleitung, Inhalt, Fußzeile. Der Verlauf lädt sich alle 30 s neu und zeigt, nach welcher Zeit und über welchen Weg quittiert wurde. Auf dem Handy werden Tabellenzeilen untereinander dargestellt. Kein Wappen, Logo oder Name einer echten Gemeinde.
 
@@ -55,7 +66,7 @@ flowchart LR
 
 | Variable | Standard | Bedeutung |
 |---|---|---|
-| `SECRET_KEY` | zufällig bei jedem Start | Schlüssel für Sitzungs-Cookies, **fest setzen**, sonst ist man nach jedem Neustart abgemeldet |
+| `SECRET_KEY` | zufällig bei jedem Start | Schlüssel für Sitzungs-Cookies, **fest setzen** (mind. 32 Zeichen, z. B. `python -c "import secrets; print(secrets.token_hex(32))"`), sonst ist man nach jedem Neustart abgemeldet. Der Beispielwert `bitte-aendern` und zu kurze Werte werden beim Start **abgelehnt**, weil man damit Anmelde-Cookies fälschen könnte. |
 | `PAGER_GERAETE` | `p01` | Geräte, kommagetrennt |
 | `PAGER_DB` | `server/web/pager.db` | Pfad der Datenbank |
 | `MQTT_HOST`, `MQTT_PORT` | `127.0.0.1`, `1883` | Broker |
@@ -69,7 +80,8 @@ flowchart LR
 
 ```bash
 python app.py create-user <name>     # ersten Benutzer anlegen (Passwort mind. 10 Zeichen), weitere dann im Browser
-python app.py                         # starten
+python app.py                         # Entwicklung (Flask-Server, nur lokal)
+python app.py serve                   # Betrieb: Waitress, genau EIN Prozess
 python -m pytest server/web/tests     # Tests
 ```
 
@@ -83,8 +95,11 @@ python -m pytest server/web/tests     # Tests
 | Weiterleitung nach Login | nur auf eigene Pfade (kein offener Redirect) |
 | Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
 | Passwort ändern | nur mit dem bisherigen Passwort |
+| Passwortraten | nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher |
+| Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
+| Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |
 | Eingehende MQTT-Daten | nur Themen `ack`/`status` und gültige Geräte-IDs |
 
 ## Betrieb auf dem Server
 
-Entwicklungsserver nur lokal. Im Betrieb hinter **Nginx mit HTTPS** und als **systemd-Dienst**, siehe [ANLEITUNG_C3, 3C – Website](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG_C3.md#3c--website). Lokal ausprobieren: [Schnellstart](Schnellstart.md).
+Entwicklungsserver (`python app.py`) nur lokal. Im Betrieb `python app.py serve` (Waitress, 4 Threads) hinter **Nginx mit HTTPS** und als **systemd-Dienst**. **Nur ein Prozess starten:** Der MQTT-Client hat eine feste Client-ID mit persistenter Sitzung (`MQTT_CLIENT_ID`, Standard `web`); zwei Prozesse mit derselben ID werfen sich gegenseitig vom Broker, siehe [ANLEITUNG_C3, 3C – Website](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG_C3.md#3c--website). Lokal ausprobieren: [Schnellstart](Schnellstart.md).

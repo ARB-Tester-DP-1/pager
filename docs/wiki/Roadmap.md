@@ -10,7 +10,7 @@ Was fertig ist, was offen ist und was als Nächstes kommt.
 | Firmware Phase 1 (WLAN, MQTT, Alarm, Quittung, Display) | ✅ kompiliert, ⏳ nicht auf Hardware getestet |
 | Firmware Mobilfunk (`lte.cpp`) | ⏳ Gerüst |
 | Firmware Funk (`radio.cpp`) | ⏳ Gerüst |
-| Website | ✅ getestet (13 Tests, Ende-zu-Ende mit Simulator) |
+| Website | ✅ getestet (automatische Tests in CI, Ende-zu-Ende mit Simulator und echtem Mosquitto) |
 | Pager-Simulator | ✅ |
 | Funksender (`sender.py`) | ✅ MQTT, Duty Cycle, Kürzen · ⏳ Funkansteuerung |
 | Automatischer Build und Tests (GitHub Actions) | ✅ |

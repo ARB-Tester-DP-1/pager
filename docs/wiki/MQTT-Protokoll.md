@@ -6,7 +6,7 @@ Themen, Nachrichtenformate und Zustellregeln zwischen Website, Pager und Funksen
 | Thema | Richtung | QoS | Retain | Inhalt |
 |---|---|---|---|---|
 | `pager/<id>/alarm` | Server → Pager, Sender | 1 | nein | neue Nachricht |
-| `pager/<id>/ack` | Pager → Server | 1 | nein | Quittung |
+| `pager/<id>/ack` | Pager → Server | 0 (Firmware), 1 (Simulator) | nein | Quittung |
 | `pager/<id>/status` | Pager → Server | 0 | ja | Akku, Signal, Weg |
 | `sender/status` | Sender → Server | 0 | ja | Status der Funksendeeinheit |
 
@@ -74,6 +74,8 @@ Gefahr
   "fw": "0.1.0"
 }
 ```
+
+> **QoS der Quittung:** PubSubClient, die MQTT-Bibliothek der Firmware, kann nur mit QoS 0 senden. Eine Quittung, die unterwegs verloren geht, wird deshalb vom Broker nicht wiederholt. Geplant ist, dass der Pager unbestätigte Quittungen speichert und erneut sendet, bis die Website sie sieht ([#23](https://github.com/ARB-Tester-DP-1/pager/issues/23)). Bis dahin zeigt die Website eine Meldung ohne Quittung als „offen“.
 
 **Begriffe:**
 - **QoS 1:** Der Broker wiederholt die Nachricht, bis der Empfänger den Empfang bestätigt. Doppelte Zustellung ist möglich, deshalb die Prüfung der `msg_id`.

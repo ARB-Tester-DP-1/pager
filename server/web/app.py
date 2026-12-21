@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Pager-Website: Login, Nachrichten senden, Verlauf mit Quittungen, Geräteübersicht.
 
-Start (Entwicklung):
-    python app.py create-user <name>      # Benutzer anlegen (fragt nach Passwort)
-    python app.py                          # Server auf http://127.0.0.1:5000
+Start:
+    python app.py create-user <name>      # Administrator anlegen (fragt nach Passwort)
+    python app.py                          # Entwicklung: http://127.0.0.1:5000
+    python app.py serve                    # Betrieb: Waitress, ein Prozess
 
 Konfiguration über Umgebungsvariablen oder eine Datei .env im selben Ordner
 (siehe .env.example).
@@ -20,6 +21,7 @@ import secrets
 import sqlite3
 import sys
 import threading
+import time
 from pathlib import Path
 
 from flask import (Flask, abort, flash, g, redirect, render_template, request,
@@ -35,12 +37,19 @@ MIN_PASSWORT = 10
 STATUS_INTERVALL_MIN = 30                          # so oft meldet sich der Pager
 OFFLINE_NACH_MIN = 2 * STATUS_INTERVALL_MIN + 5    # zwei verpasste Meldungen = offline
 AKKU_WARNUNG_PCT = 20
+MAX_FEHLVERSUCHE = 5                               # danach Anmeldung gesperrt …
+SPERRE_S = 15 * 60                                 # … für 15 Minuten
+UNSICHERE_SCHLUESSEL = {"bitte-aendern", "change-me", "changeme", "geheim", "secret"}
+# Zustand einer Meldung: wartet (in die MQTT-Warteschlange gegeben, Broker hat noch nicht
+# bestätigt), gesendet (Broker hat PUBACK geschickt), fehler (gar nicht gesendet)
+ZUSTAENDE = ("wartet", "gesendet", "fehler")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS benutzer (
     id        INTEGER PRIMARY KEY,
     name      TEXT UNIQUE NOT NULL,
-    pw_hash   TEXT NOT NULL
+    pw_hash   TEXT NOT NULL,
+    admin     INTEGER NOT NULL DEFAULT 0     -- darf Benutzer verwalten
 );
 CREATE TABLE IF NOT EXISTS geraete (
     id          TEXT PRIMARY KEY,          -- z. B. p01
@@ -57,7 +66,8 @@ CREATE TABLE IF NOT EXISTS nachrichten (
     gesendet    TEXT NOT NULL,
     quittiert   TEXT,
     via         TEXT,
-    einsatz_json TEXT                      -- nur bei geordneten Einsatzmeldungen
+    einsatz_json TEXT,                     -- nur bei geordneten Einsatzmeldungen
+    zustand     TEXT NOT NULL DEFAULT 'gesendet'   -- wartet | gesendet | fehler
 );
 """
 
@@ -103,6 +113,12 @@ def db_anlegen(pfad: str, geraete: list[str]) -> None:
         spalten = {z["name"] for z in con.execute("PRAGMA table_info(nachrichten)")}
         if "einsatz_json" not in spalten:
             con.execute("ALTER TABLE nachrichten ADD COLUMN einsatz_json TEXT")
+        if "zustand" not in spalten:
+            con.execute("ALTER TABLE nachrichten ADD COLUMN zustand TEXT NOT NULL DEFAULT 'gesendet'")
+        spalten = {z["name"] for z in con.execute("PRAGMA table_info(benutzer)")}
+        if "admin" not in spalten:
+            con.execute("ALTER TABLE benutzer ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
+            con.execute("UPDATE benutzer SET admin = 1")   # bisherige Benutzer behalten ihre Rechte
         for gid in geraete:
             con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (gid,))
 
@@ -124,12 +140,50 @@ def einsatz_text(einsatz: dict) -> str:
     return "\n".join(zeilen)
 
 
-def neue_msg_id(con: sqlite3.Connection) -> str:
-    """Datum + laufende Nummer des Tages, z. B. 20261221-0003."""
+def meldung_anlegen(pfad: str, geraet: str, prio: str, text: str, absender: str,
+                    einsatz: dict | None = None) -> tuple[str, str]:
+    """Vergibt die msg_id und speichert die Meldung mit Zustand „wartet“, BEVOR gesendet wird.
+
+    msg_id = Datum + laufende Nummer des Tages, z. B. 20261221-0003. Vergabe und INSERT
+    laufen in einer Schreibtransaktion (BEGIN IMMEDIATE), damit gleichzeitige Anfragen
+    nie dieselbe Nummer bekommen. Gezählt wird ab der höchsten vergebenen Nummer, nicht
+    mit COUNT, damit gelöschte Zeilen keine Nummer doppelt freigeben.
+    """
     tag = dt.date.today().strftime("%Y%m%d")
-    n = con.execute("SELECT COUNT(*) FROM nachrichten WHERE msg_id LIKE ?",
-                    (tag + "-%",)).fetchone()[0]
-    return f"{tag}-{n + 1:04d}"
+    zeit = jetzt()
+    con = db_verbinden(pfad)
+    con.isolation_level = None          # Transaktion selbst steuern
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        hoechste = con.execute(
+            "SELECT MAX(CAST(substr(msg_id, 10) AS INTEGER)) FROM nachrichten WHERE msg_id LIKE ?",
+            (tag + "-%",)).fetchone()[0] or 0
+        msg_id = f"{tag}-{hoechste + 1:04d}"
+        con.execute(
+            "INSERT INTO nachrichten(msg_id, geraet, prio, text, absender, gesendet, einsatz_json, zustand) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'wartet')",
+            (msg_id, geraet, prio, text, absender, zeit,
+             json.dumps(einsatz, ensure_ascii=False) if einsatz else None))
+        con.execute("COMMIT")
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    finally:
+        con.close()
+    return msg_id, zeit
+
+
+def zustand_setzen(pfad: str, msg_id: str, zustand: str) -> None:
+    assert zustand in ZUSTAENDE
+    with db_verbinden(pfad) as con:
+        con.execute("UPDATE nachrichten SET zustand = ? WHERE msg_id = ?", (zustand, msg_id))
+
+
+def zustellung_bestaetigt(pfad: str, msg_id: str) -> None:
+    """Der Broker hat die Meldung angenommen (PUBACK bei QoS 1)."""
+    with db_verbinden(pfad) as con:
+        con.execute("UPDATE nachrichten SET zustand = 'gesendet' WHERE msg_id = ? AND zustand = 'wartet'",
+                    (msg_id,))
 
 
 def passwort_pruefen(passwort: str) -> None:
@@ -137,14 +191,27 @@ def passwort_pruefen(passwort: str) -> None:
         raise ValueError(f"Passwort muss mindestens {MIN_PASSWORT} Zeichen haben")
 
 
-def benutzer_anlegen(pfad: str, name: str, passwort: str) -> None:
+def benutzer_anlegen(pfad: str, name: str, passwort: str, admin: bool = False) -> None:
+    """Legt einen Benutzer an. Der erste Benutzer überhaupt wird immer Administrator."""
     if not BENUTZERNAME.fullmatch(name):
         raise ValueError("Name: 2–32 Zeichen, nur Buchstaben, Ziffern, . _ -")
     passwort_pruefen(passwort)
     db_anlegen(pfad, [])
     with db_verbinden(pfad) as con:
-        con.execute("INSERT INTO benutzer(name, pw_hash) VALUES (?, ?)",
-                    (name, generate_password_hash(passwort)))
+        erster = con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1").fetchone()[0] == 0
+        con.execute("INSERT INTO benutzer(name, pw_hash, admin) VALUES (?, ?, ?)",
+                    (name, generate_password_hash(passwort), 1 if (admin or erster) else 0))
+
+
+def admin_setzen(pfad: str, name: str, admin: bool) -> None:
+    with db_verbinden(pfad) as con:
+        if not admin:
+            andere = con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?",
+                                 (name,)).fetchone()[0]
+            if andere == 0:
+                raise ValueError("Mindestens ein Administrator muss bleiben")
+        if not con.execute("UPDATE benutzer SET admin = ? WHERE name = ?", (1 if admin else 0, name)).rowcount:
+            raise ValueError("Unbekannter Benutzer")
 
 
 def geraet_anlegen(pfad: str, gid: str, bezeichnung: str = "") -> None:
@@ -233,7 +300,10 @@ class MqttBruecke:
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = lambda *a: self.verbunden.clear()
         self.client.on_message = self._on_message
+        self.client.on_publish = self._on_publish
         self.client.reconnect_delay_set(1, 60)
+        self._mids: dict[int, str] = {}        # MQTT-Paket-ID → msg_id, bis der Broker bestätigt
+        self._lock = threading.Lock()
 
     def start(self) -> None:
         host = os.getenv("MQTT_HOST", "127.0.0.1")
@@ -249,14 +319,32 @@ class MqttBruecke:
         self.verbunden.set()
 
     def _on_message(self, client, userdata, msg):
-        verarbeite_eingang(self.db_pfad, msg.topic, msg.payload)
+        # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
+        # das ist keine neue Meldung des Pagers
+        verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
 
-    def publish(self, topic: str, payload: str, qos: int = 1) -> bool:
-        info = self.client.publish(topic, payload, qos=qos)
-        return info.rc == 0
+    def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
+        with self._lock:
+            msg_id = self._mids.pop(mid, None)
+        if msg_id:
+            zustellung_bestaetigt(self.db_pfad, msg_id)
+
+    def publish(self, topic: str, payload: str, qos: int = 1, msg_id: str | None = None) -> str:
+        """Gibt zurück: „unterwegs“ (an den Broker gegeben), „warteschlange“ (keine Verbindung,
+        paho sendet nach dem Neuverbinden selbst nach) oder „fehler“."""
+        import paho.mqtt.client as mqtt
+        with self._lock:
+            info = self.client.publish(topic, payload, qos=qos)
+            if msg_id and info.rc in (mqtt.MQTT_ERR_SUCCESS, mqtt.MQTT_ERR_NO_CONN):
+                self._mids[info.mid] = msg_id
+        if info.rc == mqtt.MQTT_ERR_SUCCESS:
+            return "unterwegs"
+        if info.rc == mqtt.MQTT_ERR_NO_CONN:
+            return "warteschlange"
+        return "fehler"
 
 
-def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes) -> None:
+def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool = False) -> None:
     """Quittung oder Status eines Pagers in die Datenbank schreiben."""
     teile = topic.split("/")
     if len(teile) != 3 or teile[0] != "pager":
@@ -279,6 +367,9 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes) -> None:
                 "WHERE msg_id = ? AND geraet = ? AND quittiert IS NULL",
                 (str(daten.get("acked_at") or jetzt()), str(daten.get("via", "?")),
                  str(daten.get("msg_id", "")), geraet))
+        elif art == "status" and retained:
+            # gespeicherter Status: Werte übernehmen, „zuletzt gesehen“ aber nicht verändern
+            con.execute("UPDATE geraete SET status_json = ? WHERE id = ?", (json.dumps(daten), geraet))
         elif art == "status":
             con.execute("UPDATE geraete SET status_json = ?, zuletzt = ? WHERE id = ?",
                         (json.dumps(daten), jetzt(), geraet))
@@ -287,9 +378,15 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes) -> None:
 # --------------------------------------------------------------------------- Flask
 def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     lade_env(HIER / ".env")
+    schluessel = os.getenv("SECRET_KEY", "")
+    if schluessel and (schluessel.lower() in UNSICHERE_SCHLUESSEL or len(schluessel) < 32):
+        raise SystemExit(
+            "SECRET_KEY in .env ist unsicher (Beispielwert oder kürzer als 32 Zeichen).\n"
+            "Neuen Schlüssel erzeugen:  python -c \"import secrets; print(secrets.token_hex(32))\"\n"
+            "oder die Zeile löschen (dann gilt bei jedem Start ein zufälliger Schlüssel).")
     app = Flask(__name__)
     app.config.update(
-        SECRET_KEY=os.getenv("SECRET_KEY") or secrets.token_hex(32),
+        SECRET_KEY=schluessel or secrets.token_hex(32),
         DB=os.getenv("PAGER_DB", str(HIER / "pager.db")),
         GERAETE=[g.strip() for g in os.getenv("PAGER_GERAETE", "p01").split(",") if g.strip()],
         SESSION_COOKIE_HTTPONLY=True,
@@ -339,31 +436,59 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
             if "benutzer" not in session:
                 return redirect(url_for("login", weiter=request.path))
             # gelöschte Benutzer verlieren sofort den Zugang
-            if not db().execute("SELECT 1 FROM benutzer WHERE name = ?",
-                                (session["benutzer"],)).fetchone():
+            zeile = db().execute("SELECT admin FROM benutzer WHERE name = ?",
+                                 (session["benutzer"],)).fetchone()
+            if not zeile:
                 session.clear()
                 return redirect(url_for("login"))
+            g.admin = bool(zeile["admin"])
             return f(*a, **kw)
         return wrapper
+
+    def admin_noetig(f):
+        @functools.wraps(f)
+        def wrapper(*a, **kw):
+            if not g.get("admin"):
+                abort(403, "Nur Administratoren dürfen Benutzer verwalten")
+            return f(*a, **kw)
+        return wrapper
+
+    # Fehlversuche je (Adresse, Name): Liste der Zeitpunkte, nur im Speicher
+    fehlversuche: dict[tuple[str, str], list[float]] = {}
+    fehl_lock = threading.Lock()
+
+    def gesperrt(schluessel) -> bool:
+        with fehl_lock:
+            zeiten = [t for t in fehlversuche.get(schluessel, []) if time.monotonic() - t < SPERRE_S]
+            fehlversuche[schluessel] = zeiten
+            return len(zeiten) >= MAX_FEHLVERSUCHE
 
     @app.context_processor
     def vorlagen_daten():
         bruecke = app.extensions["mqtt"]
         verbunden = getattr(bruecke, "verbunden", None)
         return {"mqtt_ok": verbunden.is_set() if verbunden else True,
-                "benutzer": session.get("benutzer")}
+                "benutzer": session.get("benutzer"), "ist_admin": g.get("admin", False)}
 
     # ---------------- Seiten
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
             name = request.form.get("name", "")
+            schluessel = (request.remote_addr or "?", name.lower())
+            if gesperrt(schluessel):
+                flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
+                return render_template("login.html"), 429
             zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone()
             if zeile and check_password_hash(zeile["pw_hash"], request.form.get("passwort", "")):
+                with fehl_lock:
+                    fehlversuche.pop(schluessel, None)
                 session.clear()
                 session["benutzer"] = name
                 weiter = request.args.get("weiter", "/")
                 return redirect(weiter if weiter.startswith("/") and not weiter.startswith("//") else "/")
+            with fehl_lock:
+                fehlversuche.setdefault(schluessel, []).append(time.monotonic())
             flash("Benutzername oder Passwort falsch", "fehler")
         return render_template("login.html")
 
@@ -407,6 +532,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         else:
             text = text_normalisieren(request.form.get("text", ""))
         con = db()
+        bruecke = app.extensions["mqtt"]
         if not con.execute("SELECT 1 FROM geraete WHERE id = ?", (geraet,)).fetchone():
             flash("Unbekanntes Gerät", "fehler")
         elif prio not in ("normal", "hoch"):
@@ -416,22 +542,28 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         elif not text or len(text) > MAX_TEXT:
             flash(f"Text muss 1 bis {MAX_TEXT} Zeichen haben (jetzt {len(text)})", "fehler")
         else:
-            msg_id = neue_msg_id(con)
-            zeit = jetzt()
-            daten = {"msg_id": msg_id, "time": zeit, "prio": prio, "text": text}
-            if einsatz:
-                daten["einsatz"] = einsatz
-            if app.extensions["mqtt"].publish(f"pager/{geraet}/alarm",
-                                              json.dumps(daten, ensure_ascii=False), qos=1):
-                con.execute(
-                    "INSERT INTO nachrichten(msg_id, geraet, prio, text, absender, gesendet, einsatz_json) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (msg_id, geraet, prio, text, session["benutzer"], zeit,
-                     json.dumps(einsatz, ensure_ascii=False) if einsatz else None))
-                con.commit()
-                flash(f"Gesendet an {geraet} ({msg_id})", "ok")
+            # Erst speichern (eigene ID für jeden Versuch), dann senden
+            msg_id, zeit = meldung_anlegen(app.config["DB"], geraet, prio, text, session["benutzer"], einsatz)
+            verbunden = getattr(bruecke, "verbunden", None)
+            if verbunden is not None and not verbunden.is_set():
+                # Nicht an paho übergeben: paho würde die Nachricht sonst still zwischenspeichern
+                # und nach dem Neuverbinden doch noch senden.
+                zustand_setzen(app.config["DB"], msg_id, "fehler")
+                flash(f"Broker nicht erreichbar, Meldung {msg_id} wurde nicht gesendet", "fehler")
             else:
-                flash("Broker nicht erreichbar, Nachricht nicht gesendet", "fehler")
+                daten = {"msg_id": msg_id, "time": zeit, "prio": prio, "text": text}
+                if einsatz:
+                    daten["einsatz"] = einsatz
+                ergebnis = bruecke.publish(f"pager/{geraet}/alarm", json.dumps(daten, ensure_ascii=False),
+                                           qos=1, msg_id=msg_id)
+                if ergebnis == "unterwegs":
+                    flash(f"Gesendet an {geraet} ({msg_id})", "ok")
+                elif ergebnis == "warteschlange":
+                    flash(f"Verbindung zum Broker gerade unterbrochen: {msg_id} wird nachgesendet, "
+                          "sobald sie wieder steht. Stand im Verlauf.", "fehler")
+                else:
+                    zustand_setzen(app.config["DB"], msg_id, "fehler")
+                    flash(f"Fehler beim Senden, Meldung {msg_id} wurde nicht gesendet", "fehler")
         return redirect(url_for("start", art=art))
 
     @app.route("/verlauf")
@@ -507,11 +639,24 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     @app.route("/benutzer")
     @login_noetig
     def benutzer():
-        namen = [z["name"] for z in db().execute("SELECT name FROM benutzer ORDER BY name")]
-        return render_template("benutzer.html", namen=namen, min_pw=MIN_PASSWORT)
+        zeilen = db().execute("SELECT name, admin FROM benutzer ORDER BY name").fetchall()
+        return render_template("benutzer.html", zeilen=zeilen, min_pw=MIN_PASSWORT)
+
+    @app.route("/benutzer/<name>/admin", methods=["POST"])
+    @login_noetig
+    @admin_noetig
+    def benutzer_admin(name):
+        neu = request.form.get("admin") == "1"
+        try:
+            admin_setzen(app.config["DB"], name, neu)
+            flash(f"{name} ist {'jetzt' if neu else 'kein'} Administrator", "ok")
+        except ValueError as e:
+            flash(str(e), "fehler")
+        return redirect(url_for("benutzer"))
 
     @app.route("/benutzer/neu", methods=["POST"])
     @login_noetig
+    @admin_noetig
     def benutzer_neu():
         name = request.form.get("name", "").strip()
         pw = request.form.get("passwort", "")
@@ -519,7 +664,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
             flash("Passwörter stimmen nicht überein", "fehler")
         else:
             try:
-                benutzer_anlegen(app.config["DB"], name, pw)
+                benutzer_anlegen(app.config["DB"], name, pw, admin=request.form.get("admin") == "1")
                 flash(f"Benutzer {name} angelegt", "ok")
             except ValueError as e:
                 flash(str(e), "fehler")
@@ -551,10 +696,14 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
 
     @app.route("/benutzer/<name>/loeschen", methods=["POST"])
     @login_noetig
+    @admin_noetig
     def benutzer_loeschen(name):
         con = db()
         if name == session["benutzer"]:
             flash("Den eigenen Zugang kann man nicht löschen", "fehler")
+        elif con.execute("SELECT admin FROM benutzer WHERE name = ?", (name,)).fetchone() and \
+                con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?", (name,)).fetchone()[0] == 0:
+            flash("Mindestens ein Administrator muss bleiben", "fehler")
         elif con.execute("DELETE FROM benutzer WHERE name = ?", (name,)).rowcount:
             con.commit()
             flash(f"Benutzer {name} gelöscht", "ok")
@@ -576,11 +725,18 @@ def main(argv: list[str]) -> int:
             print("Passwörter stimmen nicht überein")
             return 1
         try:
-            benutzer_anlegen(db_pfad, argv[1], pw)
+            benutzer_anlegen(db_pfad, argv[1], pw, admin=True)   # über die Kommandozeile immer Admin
         except (ValueError, sqlite3.IntegrityError) as e:
             print("Fehler:", e)
             return 1
         print(f"Benutzer {argv[1]} angelegt")
+        return 0
+    if argv and argv[0] == "serve":
+        # Betrieb: Waitress statt Flask-Entwicklungsserver. Nur EIN Prozess, weil der
+        # MQTT-Client eine feste Client-ID mit persistenter Sitzung hat.
+        from waitress import serve
+        serve(create_app(), host=os.getenv("WEB_HOST", "127.0.0.1"),
+              port=int(os.getenv("WEB_PORT", "5000")), threads=4)
         return 0
     app = create_app()
     app.run(host=os.getenv("WEB_HOST", "127.0.0.1"), port=int(os.getenv("WEB_PORT", "5000")))

@@ -10,6 +10,9 @@
 #include "version.h"
 #include "akku.h"
 
+// Größe des MQTT-Puffers in Byte, geprüft in server/web/tests/test_review.py
+#define MQTT_PUFFER 1536
+
 #if defined(BOARD_LILYGO)
 bool pmuInit();
 float pmuAkkuSpannung();
@@ -205,7 +208,9 @@ void setup() {
 
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(beiNachricht);
-  mqtt.setBufferSize(512);
+  // Ganze MQTT-Pakete müssen in den Puffer passen, sonst verwirft PubSubClient sie OHNE
+  // Fehlermeldung. Größte Meldung (160 Zeichen, Einsatzfelder, Umlaute) ≈ 850 Byte.
+  if (!mqtt.setBufferSize(MQTT_PUFFER)) Serial.println("FEHLER: MQTT-Puffer nicht reserviert");
 }
 
 void loop() {

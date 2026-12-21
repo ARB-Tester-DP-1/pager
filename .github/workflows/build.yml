@@ -47,11 +47,11 @@ jobs:
         with:
           python-version: "3.12"
       - name: Abhängigkeiten
-        run: pip install paho-mqtt
-      - name: Syntax und Import prüfen
+        run: pip install paho-mqtt pytest
+      - name: Syntax prüfen und testen
         run: |
           python -m py_compile sender/sender.py
-          cd sender && python -c "import sender; assert len(sender.kuerzen('Ä'*40)) <= 64; print('ok')"
+          cd sender && python -m pytest -q
 
   web:
     name: Website und Simulator (Tests)
