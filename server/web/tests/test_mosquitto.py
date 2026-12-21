@@ -367,9 +367,10 @@ def test_ohne_puback_nicht_bestaetigt(tmp_path, broker, monkeypatch):
         broker.proc.send_signal(signal.SIGSTOP)
         try:
             ergebnis = bruecke.publish("pager/p01/alarm", "{}", msg_id=msg_id, warten_s=0.5)
+            zustand = _zustand(db, msg_id)      # prüfen, solange der Broker noch eingefroren ist
         finally:
             broker.proc.send_signal(signal.SIGCONT)
-        assert ergebnis == "unterwegs" and _zustand(db, msg_id) == "wartet"
+        assert ergebnis == "unterwegs" and zustand == "wartet"
         assert _warte_auf(lambda: _zustand(db, msg_id) == "gesendet"), "PUBACK nach dem Auftauen fehlt"
     finally:
         bruecke.stoppen()

@@ -39,6 +39,7 @@ STATUS_INTERVALL_MIN = 30                          # so oft meldet sich der Page
 OFFLINE_NACH_MIN = 2 * STATUS_INTERVALL_MIN + 5    # zwei verpasste Meldungen = offline
 AKKU_WARNUNG_PCT = 20
 MAX_FEHLVERSUCHE = 5                               # danach Anmeldung gesperrt …
+MAX_FEHL_ADRESSE = 20       # … und je Adresse über alle Namen (wechselnde Fantasienamen, G1)
 SPERRE_S = 15 * 60                                 # … für 15 Minuten
 SITZUNG_S = 12 * 3600       # Anmeldung gilt höchstens 12 h
 MAX_ANFRAGE = 64 * 1024     # Byte je Anfrage; Formulare sind viel kleiner
@@ -729,7 +730,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     fehlversuche: dict[tuple[str, str], list[float]] = {}
     fehl_lock = threading.Lock()
 
-    def versuch_anmelden(schluessel) -> bool:
+    def versuch_anmelden(schluessel, grenze: int = MAX_FEHLVERSUCHE) -> bool:
         """Zählt den Versuch VOR der Passwortprüfung (sonst prüfen parallele Anfragen mehr als
         MAX_FEHLVERSUCHE). Gibt False zurück, wenn gesperrt. Bei Erfolg wird der Zähler gelöscht."""
         jetzt_ = time.monotonic()
@@ -738,11 +739,18 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 for k in [k for k, v in fehlversuche.items() if not v or jetzt_ - v[-1] >= SPERRE_S]:
                     del fehlversuche[k]
             zeiten = [t for t in fehlversuche.get(schluessel, []) if jetzt_ - t < SPERRE_S]
-            if len(zeiten) >= MAX_FEHLVERSUCHE:
+            if len(zeiten) >= grenze:
                 fehlversuche[schluessel] = zeiten
                 return False
             fehlversuche[schluessel] = zeiten + [jetzt_]
             return True
+
+    def versuch_zuruecknehmen(schluessel) -> None:
+        """Erfolgreicher Versuch: den zuletzt vorgemerkten Eintrag wieder entfernen."""
+        with fehl_lock:
+            zeiten = fehlversuche.get(schluessel)
+            if zeiten:
+                zeiten.pop()
 
     @app.context_processor
     def vorlagen_daten():
@@ -756,7 +764,8 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         if request.method == "POST":
             name = request.form.get("name", "")[:64]          # lange Namen nicht im Speicher halten
             schluessel = (request.remote_addr or "?", name.lower())
-            if not versuch_anmelden(schluessel):
+            adresse = (request.remote_addr or "?", "*")     # alle Namen dieser Adresse zusammen
+            if not versuch_anmelden(adresse, MAX_FEHL_ADRESSE) or not versuch_anmelden(schluessel):
                 flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
                 return render_template("login.html"), 429
             zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
@@ -776,6 +785,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                     (token, name, time.time(), name, pw_hash)).rowcount
                 db().commit()
             if angelegt:
+                versuch_zuruecknehmen(adresse)               # nur diesen Versuch, nicht alle
                 with fehl_lock:
                     fehlversuche.pop(schluessel, None)
                 session.clear()

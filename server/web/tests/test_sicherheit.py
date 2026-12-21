@@ -239,3 +239,38 @@ def test_f7_hashpruefung_auch_bei_unbekanntem_namen(umgebung, monkeypatch, name)
     c = app.test_client()
     c.post("/login", data={"name": name, "passwort": "falsch", "csrf": csrf(c)})
     assert aufrufe == [1]
+
+
+# --------------------------------------------------------------------------- G1, G2
+def test_g1_viele_fantasienamen_von_einer_adresse(umgebung, monkeypatch):
+    app, _ = umgebung
+    aufrufe = []
+    echt = pager_app.check_password_hash
+    monkeypatch.setattr(pager_app, "check_password_hash", lambda h, p: aufrufe.append(1) or echt(h, p))
+    c = app.test_client()
+    tok = csrf(c)
+    for i in range(pager_app.MAX_FEHL_ADRESSE):
+        assert c.post("/login", data={"name": f"name{i}", "passwort": "x", "csrf": tok}).status_code == 200
+    vorher = len(aufrufe)
+    r = c.post("/login", data={"name": "nocheiner", "passwort": "x", "csrf": tok})
+    assert r.status_code == 429 and len(aufrufe) == vorher      # ohne Hash-Prüfung abgewiesen
+    # andere Adresse ist nicht betroffen
+    andere = app.test_client()
+    r = andere.post("/login", data={"name": "anna", "passwort": PW, "csrf": csrf(andere)},
+                    environ_base={"REMOTE_ADDR": "10.0.0.9"})
+    assert r.status_code == 302
+
+
+def test_g1_erfolgreiche_logins_zaehlen_nicht(umgebung):
+    app, _ = umgebung
+    for _ in range(pager_app.MAX_FEHL_ADRESSE + 5):
+        c = app.test_client()
+        assert c.post("/login", data={"name": "anna", "passwort": PW, "csrf": csrf(c)}).status_code == 302
+
+
+def test_g2_zeitabgleich_wartet_nicht_ewig():
+    text = (Path(__file__).resolve().parents[3] / "docs" / "ANLEITUNG_C3.md").read_text()
+    unit = text[text.index("/etc/systemd/system/pager-web.service"):].split("```ini", 1)[1].split("```", 1)[0]
+    assert "Requires=time-sync.target" not in unit and "Wants=" in unit and "time-sync.target" in unit
+    abschnitt = text[text.index("/etc/systemd/system/pager-web.service"):][:3000]
+    assert "systemctl edit systemd-time-wait-sync" in abschnitt and "TimeoutStartSec=120" in abschnitt
