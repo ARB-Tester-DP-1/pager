@@ -21,6 +21,7 @@ import secrets
 import sqlite3
 import sys
 import threading
+import traceback
 import time
 from pathlib import Path
 
@@ -322,6 +323,9 @@ class MqttBruecke:
         self.client.on_disconnect = lambda *a: self.verbunden.clear()
         self.client.on_message = self._on_message
         self.client.on_publish = self._on_publish
+        # Zweite Sicherung: eine Ausnahme in einem Rückruf beendet sonst den paho-Thread,
+        # „verbunden“ bliebe gesetzt und neue Meldungen hingen für immer auf „wartet“.
+        self.client.suppress_exceptions = True
         self.client.reconnect_delay_set(1, 60)
         self._mids: dict[int, str] = {}        # MQTT-Paket-ID → msg_id, bis der Broker bestätigt
         self._frueh: dict[int, float] = {}     # PUBACKs, die vor dem Eintrag in _mids ankamen
@@ -358,10 +362,21 @@ class MqttBruecke:
                          nutzlast(z["msg_id"], z["gesendet"], z["prio"], z["text"], einsatz),
                          qos=1, msg_id=z["msg_id"], warten_s=0)
 
+    def bereit(self) -> bool:
+        """Verbunden UND der paho-Thread läuft noch."""
+        thread = getattr(self.client, "_thread", None)
+        return self.verbunden.is_set() and thread is not None and thread.is_alive()
+
     def _on_message(self, client, userdata, msg):
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
-        verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
+        try:
+            verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
+        except Exception:                                       # noqa: BLE001
+            # Nie den paho-Thread beenden. Kaputte Daten werden protokolliert und verworfen;
+            # sonst stellt der Broker eine kaputte Quittung nach jedem Neustart erneut zu.
+            print(f"Fehler beim Verarbeiten von {msg.topic!r}:", file=sys.stderr)
+            traceback.print_exc()
 
     def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
         # Läuft im paho-Thread, während paho seine eigene Sperre (_out_message_mutex) hält.
@@ -371,7 +386,20 @@ class MqttBruecke:
                 # PUBACK kam vor dem Eintrag in publish() an; merken, publish() bestätigt dann
                 self._frueh[mid] = time.monotonic()
         if msg_id:
+            self._bestaetigen(msg_id)
+
+    def _bestaetigen(self, msg_id: str, versuch: int = 0) -> None:
+        """PUBACK speichern; schlägt das fehl (z. B. Datenbank gesperrt), später wiederholen,
+        sonst bliebe die Meldung für immer auf „wartet“."""
+        try:
             zustellung_bestaetigt(self.db_pfad, msg_id)
+        except Exception:                                       # noqa: BLE001
+            print(f"Bestätigung für {msg_id} nicht gespeichert (Versuch {versuch + 1}):", file=sys.stderr)
+            traceback.print_exc()
+            if versuch < 20:
+                t = threading.Timer(min(2 ** versuch * 0.2, 30), self._bestaetigen, (msg_id, versuch + 1))
+                t.daemon = True
+                t.start()
 
     def publish(self, topic: str, payload: str, qos: int = 1, msg_id: str | None = None,
                 warten_s: float = 1.0) -> str:
@@ -392,7 +420,7 @@ class MqttBruecke:
             if msg_id and not frueh and info.rc in (mqtt.MQTT_ERR_SUCCESS, mqtt.MQTT_ERR_NO_CONN):
                 self._mids[info.mid] = msg_id
         if msg_id and frueh:
-            zustellung_bestaetigt(self.db_pfad, msg_id)
+            self._bestaetigen(msg_id)
         if info.rc == mqtt.MQTT_ERR_SUCCESS:
             if qos > 0 and warten_s > 0:
                 try:
@@ -405,6 +433,27 @@ class MqttBruecke:
         return "fehler"
 
 
+MAX_EINGANG = 2048                                  # Byte; der Pager sendet höchstens ~160
+MSG_ID = re.compile(r"\d{8}-\d{4,6}")
+KURZTEXT = re.compile(r"[A-Za-z0-9._+:-]{1,40}")    # via, fw, acked_at: nur unkritische Zeichen
+STATUS_FELDER = {"battery_v": "zahl", "battery_pct": "zahl", "rssi": "zahl", "lte": "bool", "fw": "text"}
+
+
+def _status_bereinigen(daten: dict) -> dict:
+    """Nur bekannte Felder mit passendem Typ übernehmen; alles andere verwerfen."""
+    sauber = {}
+    for feld, art in STATUS_FELDER.items():
+        wert = daten.get(feld)
+        if art == "zahl" and isinstance(wert, (int, float)) and not isinstance(wert, bool) \
+                and -1e6 < wert < 1e6:
+            sauber[feld] = wert
+        elif art == "bool" and isinstance(wert, bool):
+            sauber[feld] = wert
+        elif art == "text" and isinstance(wert, str) and KURZTEXT.fullmatch(wert):
+            sauber[feld] = wert
+    return sauber
+
+
 def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool = False) -> None:
     """Quittung oder Status eines Pagers in die Datenbank schreiben."""
     teile = topic.split("/")
@@ -413,27 +462,47 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool 
     geraet, art = teile[1], teile[2]
     if not GERAET_ID.fullmatch(geraet) or art not in ("ack", "status"):
         return
+    if len(payload) > MAX_EINGANG:
+        print(f"Zu große Nachricht auf {topic} ({len(payload)} Byte) verworfen", file=sys.stderr)
+        return
     try:
         daten = json.loads(payload)
         if not isinstance(daten, dict):
             raise ValueError("kein Objekt")
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         print(f"Ungültige Daten auf {topic}", file=sys.stderr)
         return
+    if art == "ack":
+        msg_id = daten.get("msg_id")
+        if not isinstance(msg_id, str) or not MSG_ID.fullmatch(msg_id):
+            print(f"Quittung mit ungültiger msg_id auf {topic} verworfen", file=sys.stderr)
+            return
+        via = daten.get("via")
+        via = via if isinstance(via, str) and KURZTEXT.fullmatch(via) else "?"
+        zeit = daten.get("acked_at")
+        zeit = zeit if isinstance(zeit, str) and KURZTEXT.fullmatch(zeit) else jetzt()
+    else:
+        daten = _status_bereinigen(daten)
     with db_verbinden(db_pfad) as con:
         con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (geraet,))
         if art == "ack":
             con.execute(
                 "UPDATE nachrichten SET quittiert = ?, via = ? "
                 "WHERE msg_id = ? AND geraet = ? AND quittiert IS NULL",
-                (str(daten.get("acked_at") or jetzt()), str(daten.get("via", "?")),
-                 str(daten.get("msg_id", "")), geraet))
+                (zeit, via, msg_id, geraet))
         elif art == "status" and retained:
             # gespeicherter Status: Werte übernehmen, „zuletzt gesehen“ aber nicht verändern
             con.execute("UPDATE geraete SET status_json = ? WHERE id = ?", (json.dumps(daten), geraet))
         elif art == "status":
             con.execute("UPDATE geraete SET status_json = ?, zuletzt = ? WHERE id = ?",
                         (json.dumps(daten), jetzt(), geraet))
+
+
+def broker_bereit(bruecke) -> bool:
+    if hasattr(bruecke, "bereit"):
+        return bruecke.bereit()
+    verbunden = getattr(bruecke, "verbunden", None)
+    return verbunden.is_set() if verbunden is not None else True
 
 
 # --------------------------------------------------------------------------- Flask
@@ -527,8 +596,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     @app.context_processor
     def vorlagen_daten():
         bruecke = app.extensions["mqtt"]
-        verbunden = getattr(bruecke, "verbunden", None)
-        return {"mqtt_ok": verbunden.is_set() if verbunden else True,
+        return {"mqtt_ok": broker_bereit(bruecke),
                 "benutzer": session.get("benutzer"), "ist_admin": g.get("admin", False)}
 
     # ---------------- Seiten
@@ -605,8 +673,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         else:
             # Erst speichern (eigene ID für jeden Versuch), dann senden
             msg_id, zeit = meldung_anlegen(app.config["DB"], geraet, prio, text, session["benutzer"], einsatz)
-            verbunden = getattr(bruecke, "verbunden", None)
-            if verbunden is not None and not verbunden.is_set():
+            if not broker_bereit(bruecke):
                 # Nicht an paho übergeben: paho würde die Nachricht sonst still zwischenspeichern
                 # und nach dem Neuverbinden doch noch senden.
                 zustand_setzen(app.config["DB"], msg_id, "fehler")
@@ -638,7 +705,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         zeilen = []
         for z in db().execute("SELECT * FROM geraete ORDER BY id").fetchall():
             try:
-                status = json.loads(z["status_json"]) if z["status_json"] else {}
+                status = _status_bereinigen(json.loads(z["status_json"])) if z["status_json"] else {}   # auch Altdaten
             except ValueError:
                 status = {}
             minuten = alter_minuten(z["zuletzt"])

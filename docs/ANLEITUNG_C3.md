@@ -456,6 +456,9 @@ Jetzt kommt die Gegenseite: der Broker, über den Nachrichten zum Pager gelangen
    # NUR für Phase 1 im Heimnetz! In Phase 3 löschen.
    listener 1883
    allow_anonymous true
+   # Meldungen sofort auf die SD-Karte schreiben (übersteht Stromausfall)
+   autosave_on_changes true
+   autosave_interval 1
    ```
    Speichern mit `Strg+O`, `Enter`, `Strg+X`.
 3. Neu starten und Status prüfen:

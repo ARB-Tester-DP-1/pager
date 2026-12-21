@@ -101,7 +101,7 @@ python -m pytest server/web/tests     # Tests
 | Passwortraten | nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
 | Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
 | Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |
-| Eingehende MQTT-Daten | nur Themen `ack`/`status` und gültige Geräte-IDs |
+| Eingehende MQTT-Daten | nur Themen `ack`/`status`, gültige Geräte-IDs, geprüfte Felder und Typen, höchstens 2 KB |
 
 ## Betrieb auf dem Server
 

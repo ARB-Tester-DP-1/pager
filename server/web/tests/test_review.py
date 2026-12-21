@@ -224,3 +224,23 @@ def test_b7_letzter_admin_bleibt(umgebung):
     _, _, db = umgebung
     with pytest.raises(ValueError):
         pager_app.admin_setzen(db, "anna", False)
+
+
+# --------------------------------------------------------------------------- K5 Typen im Status
+def test_k5_falsche_typen_im_status_auch_aus_altdaten(umgebung):
+    app, _, db = umgebung
+    pager_app.verarbeite_eingang(db, "pager/p01/status", b'{"battery_pct":"x","rssi":[1],"fw":"<b>"}')
+    with pager_app.db_verbinden(db) as con:
+        assert json.loads(con.execute("SELECT status_json FROM geraete WHERE id='p01'").fetchone()[0]) == {}
+        con.execute("UPDATE geraete SET status_json = ? WHERE id = 'p01'", ('{"battery_pct":"x"}',))  # Altdaten
+    c = app.test_client()
+    anmelden(c)
+    assert c.get("/geraete").status_code == 200
+
+
+@pytest.mark.parametrize("nutzlast", [b'{"msg_id":"\\ud800"}', b"[" * 200_000, b'{"msg_id":["x"]}',
+                                      b'{"msg_id":"20261221-0001","via":"\\ud800"}'],
+                         ids=["surrogat", "rekursion", "liste", "via-surrogat"])
+def test_b1_kaputte_quittung_wirft_nicht(umgebung, nutzlast):
+    _, _, db = umgebung
+    pager_app.verarbeite_eingang(db, "pager/p01/ack", nutzlast)   # darf keine Ausnahme werfen
