@@ -32,7 +32,7 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 
 Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“. Nachgesendet werden nach einem Neustart nur Meldungen, die vor dem Start angelegt und noch nicht quittiert wurden; das Alter wird als Zeitpunkt verglichen, damit die Zeitumstellung nicht stört.
 
-**Kaputte Daten vom Pager:** Quittungen und Status werden geprüft (Größe bis 2 KB, `msg_id` im Format `JJJJMMTT-NNNN`, nur bekannte Statusfelder mit passendem Typ). Ungültiges wird protokolliert und verworfen. Ein Fehler beim Verarbeiten beendet nie die MQTT-Verbindung; schlägt das Speichern einer Broker-Bestätigung fehl, wird es wiederholt. Die Anzeige „Broker verbunden“ prüft auch, ob der MQTT-Thread noch läuft.
+**Kaputte Daten vom Pager:** Quittungen und Status werden geprüft (Größe bis 2 KB, `msg_id` im Format `JJJJMMTT-NNNN`, nur bekannte Statusfelder mit passendem Typ). Ungültiges wird protokolliert und verworfen. Ein Fehler beim Verarbeiten beendet nie die MQTT-Verbindung; ist die Datenbank kurz gesperrt, werden das Speichern einer Broker-Bestätigung, einer Quittung oder eines Status und das Nachsenden nach dem Start wiederholt (bis gut 8 min). Nur kaputte Daten werden verworfen. Die Anzeige „Broker verbunden“ prüft auch, ob der MQTT-Thread noch läuft.
 
 **Status vom Broker gespeichert (retain):** Beim Verbinden liefert der Broker den zuletzt gespeicherten Status jedes Pagers. Die Werte (Akku usw.) werden übernommen, „zuletzt gesehen“ ändert sich dadurch aber nicht. Sonst stünde ein seit Wochen stiller Pager nach jedem Neustart der Website eine Stunde lang auf „online“.
 

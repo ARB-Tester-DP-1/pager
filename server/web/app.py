@@ -390,6 +390,13 @@ def alter_text(minuten: float | None) -> str:
 
 
 # --------------------------------------------------------------------------- MQTT
+MAX_WIEDERHOLUNGEN = 20     # bei gesperrter Datenbank: 0,2 s, 0,4 s, … bis 30 s, zusammen gut 8 min
+
+
+def _wartezeit(versuch: int) -> float:
+    return min(2 ** versuch * 0.2, 30)
+
+
 class MqttBruecke:
     """Verbindet die Website mit dem Broker.
 
@@ -448,7 +455,19 @@ class MqttBruecke:
             threading.Thread(target=self._nachsenden, daemon=True).start()
 
     def _nachsenden(self) -> None:
-        for z in wartende_uebernehmen(self.db_pfad, self._bis_rowid):
+        """Läuft einmal nach dem Start in einem eigenen Thread. Ist die Datenbank gesperrt,
+        wird die Auswahl wiederholt (sonst blieben Meldungen für immer auf „wartet“)."""
+        for versuch in range(MAX_WIEDERHOLUNGEN + 1):
+            try:
+                auswahl = wartende_uebernehmen(self.db_pfad, self._bis_rowid)
+                break
+            except sqlite3.OperationalError:
+                print(f"Nachsenden: Datenbank gesperrt (Versuch {versuch + 1})", file=sys.stderr)
+                time.sleep(_wartezeit(versuch))
+        else:
+            print("Nachsenden aufgegeben: Datenbank dauerhaft gesperrt", file=sys.stderr)
+            return
+        for z in auswahl:
             einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None
             print(f"Sende {z['msg_id']} nach Neustart erneut", file=sys.stderr)
             self.publish(f"pager/{z['geraet']}/alarm",
@@ -463,12 +482,24 @@ class MqttBruecke:
     def _on_message(self, client, userdata, msg):
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
+        self._eingang_speichern(msg.topic, bytes(msg.payload), bool(msg.retain))
+
+    def _eingang_speichern(self, topic: str, payload: bytes, retained: bool, versuch: int = 0) -> None:
         try:
-            verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
+            verarbeite_eingang(self.db_pfad, topic, payload, retained=retained)
+        except sqlite3.OperationalError:
+            # Datenbank gesperrt o. Ä.: Die Daten sind gültig, paho bestätigt sie aber gleich beim
+            # Broker, der sie dann löscht. Also selbst wiederholen, statt sie zu verlieren.
+            print(f"{topic}: Datenbank nicht verfügbar (Versuch {versuch + 1})", file=sys.stderr)
+            if versuch < MAX_WIEDERHOLUNGEN:
+                t = threading.Timer(_wartezeit(versuch), self._eingang_speichern,
+                                    (topic, payload, retained, versuch + 1))
+                t.daemon = True
+                t.start()
         except Exception:                                       # noqa: BLE001
             # Nie den paho-Thread beenden. Kaputte Daten werden protokolliert und verworfen;
             # sonst stellt der Broker eine kaputte Quittung nach jedem Neustart erneut zu.
-            print(f"Fehler beim Verarbeiten von {msg.topic!r}:", file=sys.stderr)
+            print(f"Fehler beim Verarbeiten von {topic!r}:", file=sys.stderr)
             traceback.print_exc()
 
     def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
@@ -489,8 +520,8 @@ class MqttBruecke:
         except Exception:                                       # noqa: BLE001
             print(f"Bestätigung für {msg_id} nicht gespeichert (Versuch {versuch + 1}):", file=sys.stderr)
             traceback.print_exc()
-            if versuch < 20:
-                t = threading.Timer(min(2 ** versuch * 0.2, 30), self._bestaetigen, (msg_id, versuch + 1))
+            if versuch < MAX_WIEDERHOLUNGEN:
+                t = threading.Timer(_wartezeit(versuch), self._bestaetigen, (msg_id, versuch + 1))
                 t.daemon = True
                 t.start()
 

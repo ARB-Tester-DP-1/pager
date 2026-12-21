@@ -534,3 +534,67 @@ def test_f1_platzhalter_aus_der_anleitung_verhindert_den_start(tmp_path, monkeyp
     monkeypatch.setenv("SECRET_KEY", _web_env_aus_anleitung()["SECRET_KEY"])
     with pytest.raises(SystemExit):
         pager_app.create_app({"DB": str(tmp_path / "t.db")}, mqtt=object())
+
+
+# --------------------------------------------------------------------------- F2, F3: Datenbank kurz gesperrt
+def _einmal_gesperrt(monkeypatch, name):
+    """Die Funktion pager_app.<name> wirft beim ersten Aufruf „database is locked“."""
+    echt = getattr(pager_app, name)
+    aufrufe = []
+
+    def ersatz(*a, **k):
+        aufrufe.append(1)
+        if len(aufrufe) == 1:
+            raise pager_app.sqlite3.OperationalError("database is locked")
+        return echt(*a, **k)
+    monkeypatch.setattr(pager_app, name, ersatz)
+    return aufrufe
+
+
+def test_f2_quittung_bei_gesperrter_datenbank_wird_nachgetragen(tmp_path, broker, monkeypatch):
+    import paho.mqtt.client as mqtt
+
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    try:
+        msg_id, _ = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+        aufrufe = _einmal_gesperrt(monkeypatch, "verarbeite_eingang")
+        pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-f2")
+        pager.connect("127.0.0.1", broker.port)
+        pager.loop_start()
+        pager.publish("pager/p01/ack", f'{{"msg_id":"{msg_id}","via":"wlan"}}', qos=1).wait_for_publish(5)
+        pager.loop_stop()
+        pager.disconnect()
+        assert _warte_auf(lambda: pager_app.db_verbinden(db).execute(
+            "SELECT quittiert FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0], 10), \
+            "Quittung nach der Sperre nicht gespeichert"
+        assert len(aufrufe) >= 2 and bruecke.bereit()
+    finally:
+        bruecke.stoppen()
+
+
+def test_f2_kaputte_daten_werden_nicht_wiederholt(tmp_path):
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    bruecke = pager_app.MqttBruecke(db)
+    nachricht = types.SimpleNamespace(topic="pager/p01/ack", payload=b"[" * 200_000, retain=0)
+    bruecke._on_message(None, None, nachricht)          # wirft nicht, plant keine Wiederholung
+    assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
+
+
+def test_f3_nachsenden_ueberlebt_gesperrte_datenbank(tmp_path, broker, monkeypatch):
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    jung, _ = pager_app.meldung_anlegen(db, "p01", "hoch", "Jung", "anna")
+    alt, _ = pager_app.meldung_anlegen(db, "p01", "normal", "Alt", "anna")
+    with pager_app.db_verbinden(db) as con:
+        con.execute("UPDATE nachrichten SET gesendet = ? WHERE msg_id = ?",
+                    ((pager_app.dt.datetime.now().astimezone() - pager_app.dt.timedelta(minutes=30))
+                     .isoformat(timespec="seconds"), alt))
+    aufrufe = _einmal_gesperrt(monkeypatch, "wartende_uebernehmen")
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db)
+    try:
+        assert _warte_auf(lambda: _zustand(db, jung) == "gesendet" and _zustand(db, alt) == "fehler", 15), \
+            (_zustand(db, jung), _zustand(db, alt))
+        assert len(aufrufe) >= 2
+    finally:
+        bruecke.stoppen()
