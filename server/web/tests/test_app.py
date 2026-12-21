@@ -72,7 +72,8 @@ def test_senden_und_quittung(umgebung):
     # Quittung vom Pager kommt an
     pager_app.verarbeite_eingang(db, "pager/p01/ack",
                                  json.dumps({"msg_id": nutzlast["msg_id"], "via": "wlan"}).encode())
-    assert "quittiert" in c.get("/verlauf").get_data(as_text=True)
+    html = c.get("/verlauf").get_data(as_text=True)
+    assert '<span class="etikett gruen">quittiert</span>' in html and "über WLAN" in html
 
 
 def test_msg_id_zaehlt_hoch(umgebung):
@@ -186,14 +187,14 @@ def test_status_online_offline_akku(umgebung):
     c = app.test_client()
     anmelden(c)
     html = c.get("/geraete").get_data(as_text=True)
-    assert "● online" in html and "gerade eben" in html
-    assert '<span class="hoch">12 %</span>' in html and "WLAN" in html
+    assert '<span class="etikett gruen">online</span>' in html and "gerade eben" in html
+    assert '<span class="warnung">12 %</span>' in html and "WLAN" in html
     # 2 Stunden alt → offline
     with pager_app.db_verbinden(db) as con:
         alt = (pager_app.dt.datetime.now().astimezone() - pager_app.dt.timedelta(hours=2)).isoformat()
         con.execute("UPDATE geraete SET zuletzt = ? WHERE id = 'p01'", (alt,))
     html = c.get("/geraete").get_data(as_text=True)
-    assert "○ offline" in html and "vor 2 h" in html
+    assert '<span class="etikett grau">offline</span>' in html and "vor 2 h" in html
 
 
 def test_status_unbekanntes_thema_und_id(umgebung):
@@ -329,3 +330,21 @@ def test_alte_datenbank_wird_nachgeruestet(tmp_path):
     pager_app.db_anlegen(db, ["p01"])
     spalten = [z[1] for z in sqlite3.connect(db).execute("PRAGMA table_info(nachrichten)")]
     assert "einsatz_json" in spalten
+
+
+def test_datum_und_dauer():
+    assert pager_app.datum_text("2026-12-21T21:05:00+01:00") == "21.12.2026, 21:05 Uhr"
+    assert pager_app.datum_text(None) == "–"
+    assert pager_app.dauer_text("2026-12-21T21:05:00+01:00", "2026-12-21T21:05:42+01:00") == "0:42 min"
+    assert pager_app.dauer_text("2026-12-21T21:05:00+01:00", "2026-12-21T21:35:00+01:00") == "30 min"
+    assert pager_app.dauer_text("2026-12-21T21:05:00+01:00", "2026-12-21T21:05:42") == ""   # ohne Zeitzone
+    assert pager_app.dauer_text(None, None) == ""
+
+
+def test_seiten_zeigen_status_und_navigation(umgebung):
+    app, _, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    html = c.get("/").get_data(as_text=True)
+    assert "Broker verbunden" in html and "Angemeldet als <strong>anna</strong>" in html
+    assert 'class="aktiv">' in html and "Vorschau" in html

@@ -1,0 +1,8 @@
+{# Aufruf: {% with titel="…", text="…", pfad="…" %}{% include "_seitentitel.html" %}{% endwith %} #}
+<div class="seitentitel">
+  <div class="innen">
+    <p class="brotkrumen"><a href="{{ url_for('start') }}">Start</a> <span aria-hidden="true">›</span> {{ pfad or titel }}</p>
+    <h1>{{ titel }}</h1>
+    {% if text %}<p class="einleitung">{{ text }}</p>{% endif %}
+  </div>
+</div>

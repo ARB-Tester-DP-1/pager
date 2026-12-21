@@ -170,6 +170,32 @@ def alter_minuten(zeitpunkt: str | None, jetzt_: dt.datetime | None = None) -> f
     return max((jetzt_ - t).total_seconds() / 60, 0.0)
 
 
+def datum_text(zeitpunkt: str | None, mit_jahr: bool = True) -> str:
+    """'2026-12-21T21:05:00+01:00' → '21.12.2026, 21:05 Uhr'."""
+    if not zeitpunkt:
+        return "–"
+    try:
+        t = dt.datetime.fromisoformat(zeitpunkt)
+    except ValueError:
+        return zeitpunkt
+    return t.strftime("%d.%m.%Y, %H:%M Uhr" if mit_jahr else "%d.%m., %H:%M Uhr")
+
+
+def dauer_text(von: str | None, bis: str | None) -> str:
+    """Zeit zwischen Senden und Quittung, z. B. '0:42 min' oder '12 min'."""
+    try:
+        sek = (dt.datetime.fromisoformat(bis) - dt.datetime.fromisoformat(von)).total_seconds()
+    except (TypeError, ValueError):
+        return ""
+    if sek < 0:
+        return ""
+    if sek < 600:
+        return f"{int(sek // 60)}:{int(sek % 60):02d} min"
+    if sek < 7200:
+        return f"{int(sek // 60)} min"
+    return f"{sek / 3600:.1f} h".replace(".", ",")
+
+
 def alter_text(minuten: float | None) -> str:
     if minuten is None:
         return "nie"
@@ -297,6 +323,8 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         return session["csrf"]
 
     app.jinja_env.globals["csrf_token"] = csrf_token
+    app.jinja_env.filters["datum"] = datum_text
+    app.jinja_env.filters["dauer"] = dauer_text
 
     @app.before_request
     def csrf_pruefen():
@@ -362,7 +390,8 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                     vorschlaege[k].append(e[k])
         return render_template("senden.html", geraete=geraete, letzte=letzte, max_text=MAX_TEXT,
                                felder=EINSATZ_FELDER, vorschlaege=vorschlaege,
-                               art="einsatz" if request.args.get("art") == "einsatz" else "frei")
+                               art="einsatz" if request.args.get("art") == "einsatz" else "frei",
+                               status=geraete_status())
 
     @app.route("/senden", methods=["POST"])
     @login_noetig
@@ -409,11 +438,10 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     @login_noetig
     def verlauf():
         zeilen = db().execute("SELECT * FROM nachrichten ORDER BY gesendet DESC LIMIT 200").fetchall()
-        return render_template("verlauf.html", zeilen=zeilen)
+        offen = sum(1 for z in zeilen if not z["quittiert"])
+        return render_template("verlauf.html", zeilen=zeilen, offen=offen)
 
-    @app.route("/geraete")
-    @login_noetig
-    def geraete():
+    def geraete_status() -> list[dict]:
         zeilen = []
         for z in db().execute("SELECT * FROM geraete ORDER BY id").fetchall():
             try:
@@ -429,7 +457,12 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 "online": minuten is not None and minuten <= OFFLINE_NACH_MIN,
                 "akku_niedrig": isinstance(pct, (int, float)) and pct < AKKU_WARNUNG_PCT,
             })
-        return render_template("geraete.html", zeilen=zeilen, offline_nach=OFFLINE_NACH_MIN,
+        return zeilen
+
+    @app.route("/geraete")
+    @login_noetig
+    def geraete():
+        return render_template("geraete.html", zeilen=geraete_status(), offline_nach=OFFLINE_NACH_MIN,
                                max_bezeichnung=MAX_BEZEICHNUNG)
 
     @app.route("/geraete/neu", methods=["POST"])
