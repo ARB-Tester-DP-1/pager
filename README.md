@@ -1,5 +1,7 @@
 # ESP32-Pager
 
+[![Build](https://github.com/ARB-Tester-DP-1/pager/actions/workflows/build.yml/badge.svg)](https://github.com/ARB-Tester-DP-1/pager/actions/workflows/build.yml)
+
 Ein selbst gebauter Pager auf Basis eines ESP32. Nachrichten werden über eine Weboberfläche abgeschickt und erreichen den Pager auf zwei Wegen:
 
 1. **Mobilfunk (Hauptweg):** LTE-M / NB-IoT → Internet → MQTT-Broker → Pager
@@ -989,6 +991,8 @@ Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Page
 pager/
 ├── README.md
 ├── .gitignore                 # secrets.h, .env, Schlüssel, passwd
+├── .github/workflows/
+│   └── build.yml              # baut bei jedem Push beide Firmware-Varianten
 ├── docs/
 │   ├── ANLEITUNG.md           # Variantenvergleich, Entscheidungshilfe
 │   ├── ANLEITUNG_C3.md        # Bauanleitung Variante Einzelbauteile

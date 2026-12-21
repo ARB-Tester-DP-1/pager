@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  firmware:
+    name: Firmware (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [esp32-c3, lilygo-t-sim7080g-s3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: PlatformIO-Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ matrix.env }}-${{ hashFiles('firmware/platformio.ini') }}
+
+      - name: PlatformIO installieren
+        run: pip install --upgrade platformio
+
+      - name: Zugangsdaten-Vorlage verwenden
+        run: cp firmware/include/secrets.example.h firmware/include/secrets.h
+
+      - name: Bauen
+        working-directory: firmware
+        run: pio run -e ${{ matrix.env }}
+
+  sender:
+    name: Sender (Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Abhängigkeiten
+        run: pip install paho-mqtt
+      - name: Syntax und Import prüfen
+        run: |
+          python -m py_compile sender/sender.py
+          cd sender && python -c "import sender; assert len(sender.kuerzen('Ä'*40)) <= 64; print('ok')"
