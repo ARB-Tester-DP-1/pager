@@ -46,7 +46,7 @@ cd tools/simulator && python -m pytest -q
 
 ## Ende-zu-Ende mit dem Simulator
 
-Broker, Website und Simulator zusammen, siehe [Schnellstart A](Schnellstart.md#a--ohne-hardware-ausprobieren-ca-30-min). Der Simulator kann mit `--host`, `--port`, `--user`, `--password`, `--ca` auch gegen den echten Broker laufen.
+Broker, Website und Simulator zusammen, siehe [Schnellstart A](Schnellstart.md#a--ohne-hardware-ausprobieren-ca-30-min). Alle Optionen, Testszenarien und Interna: [Simulator](Simulator.md). Der Simulator kann mit `--host`, `--port`, `--user`, `--password`, `--ca` auch gegen den echten Broker laufen.
 
 ## Noch nicht automatisch getestet
 

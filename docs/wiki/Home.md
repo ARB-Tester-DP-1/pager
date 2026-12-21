@@ -16,7 +16,7 @@ flowchart LR
 
 | Ich möchte … | Seite |
 |---|---|
-| das System **ohne Hardware ausprobieren** | [Schnellstart](Schnellstart.md) |
+| das System **ohne Hardware ausprobieren** | [Schnellstart](Schnellstart.md) · [Simulator](Simulator.md) |
 | verstehen, **wie es funktioniert** | [Architektur](Architektur.md) |
 | eine **Hardware-Variante wählen** | [Hardware-Varianten](Hardware-Varianten.md) |
 | den Pager **bauen** | [Bauanleitung C3](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG_C3.md) · [Bauanleitung LilyGO](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG_LILYGO.md) |
@@ -43,6 +43,7 @@ flowchart LR
 - [Server und Broker](Server-und-Broker.md) – Mosquitto, TLS, Benutzer
 - [Funkweg 433 MHz](Funk-433-MHz.md) – Protokoll, Taktung, Funksender
 - [Tests und CI](Tests-und-CI.md)
+- [Simulator](Simulator.md) – simulierter Pager zum Testen ohne Hardware
 
 **Betrieb und Projekt**
 - [Sicherheit](Sicherheit.md)

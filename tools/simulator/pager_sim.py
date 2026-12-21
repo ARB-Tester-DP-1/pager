@@ -125,26 +125,37 @@ class Simulator:
         self.c.publish(self.thema_status, json.dumps(status), qos=0, retain=True)
 
     # ---------------- Ablauf
+    def status_schleife(self) -> None:
+        """Sendet den Status im eingestellten Abstand, unabhängig von der Tastatur."""
+        while not self.ende.wait(self.args.status):
+            if self.c.is_connected():
+                self.status_senden()
+
     def run(self) -> None:
+        self.ende = threading.Event()
         self.c.connect_async(self.args.host, self.args.port, keepalive=60)
         self.c.loop_start()
-        naechster_status = time.monotonic() + self.args.status
+        threading.Thread(target=self.status_schleife, daemon=True).start()
         try:
             while True:
                 if self.args.manuell:
-                    sys.stdin.readline()
+                    if sys.stdin.readline() == "":
+                        # keine Tastatur (z. B. im Hintergrund gestartet): automatisch quittieren
+                        print("   Keine Tastatureingabe möglich – quittiere ab jetzt automatisch")
+                        self.args.manuell = False
+                        while not self.offen.empty():
+                            self.quittieren(self.offen.get_nowait())
+                        continue
                     try:
                         self.quittieren(self.offen.get_nowait())
                     except queue.Empty:
                         print("   (nichts zu quittieren)")
                 else:
                     time.sleep(1)
-                if time.monotonic() >= naechster_status:
-                    self.status_senden()
-                    naechster_status = time.monotonic() + self.args.status
         except KeyboardInterrupt:
             print("\nBeendet.")
         finally:
+            self.ende.set()
             self.c.loop_stop()
             self.c.disconnect()
 
