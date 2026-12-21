@@ -16,6 +16,29 @@ Was fertig ist, was offen ist und was als Nächstes kommt.
 | Automatischer Build und Tests (GitHub Actions) | ✅ |
 | Hardware | ⏳ noch nicht gekauft |
 
+## Aufgaben auf GitHub
+
+Alle Aufgaben stehen als **Issues** im Repository, gruppiert in **Meilensteine** (eine Phase = ein Meilenstein) und gekennzeichnet mit Labels.
+
+| Ansicht | Link |
+|---|---|
+| Alle offenen Aufgaben | [Issues](https://github.com/ARB-Tester-DP-1/pager/issues) |
+| Nach Phase | [Meilensteine](https://github.com/ARB-Tester-DP-1/pager/milestones) |
+| Offene Entscheidungen | [Label „entscheidung“](https://github.com/ARB-Tester-DP-1/pager/issues?q=is%3Aopen+label%3Aentscheidung) |
+| Projektboard | GitHub Projects (siehe unten) |
+
+| Meilenstein | Aufgaben |
+|---|---|
+| Phase 0 – Vorbereitung | 7 |
+| Phase 1 – Steckbrett + WLAN | 5 |
+| Phase 2 – Akku + Messung | 5 |
+| Phase 3 – Mobilfunk + Server | 8 |
+| Phase 4 – 433-MHz-Funk | 5 |
+| Phase 5 – Gehäuse + Langzeittest | 3 |
+| ohne Phase (Tests, CI, Sicherheit, Doku) | 4 |
+
+**Labels:** `hardware`, `firmware`, `server`, `web`, `funk`, `doku`, `entscheidung`, `messung`, `ci`, `variante-c3`, `variante-lilygo`.
+
 ## Nächste Schritte
 
 1. Internetanschluss prüfen (öffentliche IPv4?)
