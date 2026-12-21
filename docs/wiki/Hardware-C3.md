@@ -95,6 +95,8 @@ Verbindet den Pager über **LTE-M (Cat-M1)** oder **NB-IoT** mit dem Internet.
 - Der SIM-Slot arbeitet laut Produkthinweis mit 1,8 V. Die SIM-Karte muss das unterstützen.
 
 ### IoT-SIM (1NCE Lifetime Flat)
+
+> **Nur für Firmen:** 1NCE verkauft laut eigener FAQ nicht an Privatpersonen. Alternativen und Entscheidung: [Konzept Mobilfunk, SIM-Karte](Konzept-Mobilfunk.md#3-sim-karte-und-tarif).
 - 12 € für 10 Jahre plus 1 € für die Karte, inklusive Datenvolumen und SMS.
 - Eine Nachricht ist wenige hundert Byte groß. Selbst tausende Nachrichten verbrauchen kaum Volumen.
 - APN: `iot.1nce.net`.

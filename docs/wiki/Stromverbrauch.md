@@ -22,10 +22,10 @@ Richtwerte aus Datenblättern, **müssen mit dem INA219 nachgemessen werden.**
 | Verbraucher | Durchschnitt |
 |---|---|
 | ESP32 Light Sleep | 0,2 mA |
-| SIM7080G mit eDRX | 1,0 mA |
-| SX1278 getaktet (5 % Empfang, siehe [Getakteter Empfang](Funk-433-MHz.md#getakteter-empfang)) | 0,6 mA |
+| SIM7080G (DRX, Keep-Alive 300 s, siehe [Konzept Mobilfunk](Konzept-Mobilfunk.md#7-strom-und-laufzeit-lilygo-18650-mit-3450-mah)) | ca. 2,5 mA |
+| SX1278 getaktet (CAD, siehe [Konzept Funk](Konzept-Funk.md#3-getakteter-empfang-korrigierte-rechnung)) | ca. 0,09 mA |
 | Rest (Teiler, LDO, Leckströme) | 0,1 mA |
-| **Summe** | **ca. 1,9 mA** |
+| **Summe** | **ca. 2,9 mA** |
 
 ```
 Laufzeit [h] = Akkukapazität [mAh] × 0,8 / Durchschnittsstrom [mA]
@@ -57,19 +57,21 @@ Der Pager nutzt **Light Sleep**, weil er bei einer Nachricht sofort reagieren mu
 | **eDRX** | Modem hört in festen Abständen ins Netz | Verzögerung bis Zykluslänge | **gewählt** |
 | PSM | Modem schläft Stunden, nicht erreichbar | erst beim nächsten Aufwachen | ungeeignet |
 
-Geplanter eDRX-Zyklus: **20,48 s**. Eine Nachricht kommt also spätestens etwa 20 s nach dem Absenden an. Den tatsächlichen Wert legt das Netz fest, der Pager kann ihn nur anfragen.
+Geplant ist zunächst **DRX ohne eDRX**: Eine Nachricht kommt nach ca. 1–3 s an. eDRX (z. B. 10,24 s) spart Strom, wird aber erst getestet, weil Downlink-Daten mit TCP und eDRX manchmal verspätet ankommen. Details: [Konzept Mobilfunk, Schlafmodi](Konzept-Mobilfunk.md#5-schlafmodi-des-modems).
 
 ## Variante LilyGO
 
 | Verbraucher | Durchschnitt |
 |---|---|
 | Board in Light Sleep (ESP32, PMU, Pegelwandler) | ca. 0,5–1 mA |
-| SIM7080G mit eDRX | ca. 1 mA |
-| SX1278 getaktet | ca. 0,6 mA |
-| **Summe** | **ca. 2–2,6 mA** |
+| ESP32 wach für Keep-Alive (300 s) | ca. 0,3 mA |
+| SIM7080G (DRX, Keep-Alive 300 s) | ca. 2,5 mA |
+| SX1278 getaktet | ca. 0,09 mA |
+| **Summe** | **ca. 3,4–3,9 mA** |
 
 ```
-Laufzeit = 3450 mAh × 0,8 / 2,5 mA ≈ 1100 h ≈ 46 Tage
+Laufzeit = 3450 mAh × 0,8 / 3,6 mA ≈ 770 h ≈ 32 Tage
+Mit Keep-Alive 1200 s: ≈ 2,3 mA ≈ 1200 h ≈ 50 Tage
 ```
 
 LilyGO gibt für das Board im Deep Sleep etwa 360 µA an.

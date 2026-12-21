@@ -19,7 +19,7 @@ Nein, und das soll er auch nicht. Fremden Funkverkehr abzuhören ist verboten, u
 Geschätzt etwa 17 Tage (C3, 1000 mAh) bzw. 46 Tage (LilyGO, 18650). Gemessen wird in Phase 2: [Stromverbrauch](Stromverbrauch.md).
 
 **Was kostet der Betrieb?**
-Die 1NCE-SIM kostet einmalig 13 € für 10 Jahre. Strom für den Server, ggf. ein gemieteter Server, falls der Anschluss keine öffentliche IPv4 hat.
+Die IoT-SIM: bei 1NCE einmalig 13 € für 10 Jahre (nur für Firmen), bei Simbase geschätzt ca. 4 € pro Jahr ([Konzept Mobilfunk](Konzept-Mobilfunk.md#3-sim-karte-und-tarif)). Strom für den Server, ggf. ein gemieteter Server, falls der Anschluss keine öffentliche IPv4 hat.
 
 **Was passiert, wenn der Pager kein Netz hat?**
 Der Broker hebt Nachrichten auf und liefert sie nach (persistente Sitzung). Quittungen speichert der Pager und sendet sie später. In Funkreichweite kommt die Nachricht zusätzlich per 433 MHz.
