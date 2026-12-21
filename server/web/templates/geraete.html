@@ -3,18 +3,44 @@
 {% block inhalt %}
 <h1>Geräte</h1>
 <table>
-  <thead><tr><th>Gerät</th><th>Akku</th><th>Signal</th><th>LTE</th><th>Firmware</th><th>Zuletzt gesehen</th></tr></thead>
+  <thead><tr><th>Gerät</th><th>Zustand</th><th>Akku</th><th>Signal</th><th>Weg</th><th>Firmware</th></tr></thead>
   <tbody>
   {% for g in zeilen %}
     <tr>
-      <td>{{ g.id }}</td>
-      <td>{% if g.battery_pct is defined %}{{ g.battery_pct }} %<br><small>{{ g.battery_v }} V</small>{% else %}–{% endif %}</td>
+      <td><strong>{{ g.id }}</strong>{% if g.bezeichnung %}<br><small>{{ g.bezeichnung }}</small>{% endif %}</td>
+      <td>{% if g.online %}<span class="ok">● online</span>{% else %}<span class="offen">○ offline</span>{% endif %}<br><small>{{ g.alter }}</small></td>
+      <td>{% if g.battery_pct is defined %}<span class="{{ 'hoch' if g.akku_niedrig }}">{{ g.battery_pct }} %</span>{% if g.battery_v is defined %}<br><small>{{ g.battery_v }} V</small>{% endif %}{% else %}–{% endif %}</td>
       <td>{{ g.rssi ~ ' dBm' if g.rssi is defined else '–' }}</td>
-      <td>{% if g.lte is defined %}{{ 'ja' if g.lte else 'nein' }}{% else %}–{% endif %}</td>
+      <td>{% if g.lte is defined %}{{ 'LTE-M' if g.lte else 'WLAN' }}{% else %}–{% endif %}</td>
       <td>{{ g.fw if g.fw is defined else '–' }}</td>
-      <td>{{ g.zuletzt[8:10] ~ '.' ~ g.zuletzt[5:7] ~ '. ' ~ g.zuletzt[11:16] if g.zuletzt else 'nie' }}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+<p><small>Offline heißt: seit mehr als {{ offline_nach }} min keine Statusmeldung.</small></p>
+
+<h2>Verwalten</h2>
+{% for g in zeilen %}
+<details class="karte">
+  <summary>{{ g.id }}{% if g.bezeichnung %} – {{ g.bezeichnung }}{% endif %}</summary>
+  <form method="post" action="{{ url_for('geraet_umbenennen', gid=g.id) }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <label>Bezeichnung <input name="bezeichnung" value="{{ g.bezeichnung }}" maxlength="{{ max_bezeichnung }}"></label>
+    <button>Speichern</button>
+  </form>
+  <form method="post" action="{{ url_for('geraet_loeschen', gid=g.id) }}" onsubmit="return confirm('{{ g.id }} wirklich löschen?')">
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <button class="link">Gerät löschen</button> <small>(nur ohne Nachrichten im Verlauf)</small>
+  </form>
+</details>
+{% endfor %}
+
+<form method="post" action="{{ url_for('geraet_neu') }}" class="karte">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <strong>Neues Gerät</strong>
+  <label>ID <small>(wie <code>PAGER_ID</code> in secrets.h, z. B. p02)</small>
+    <input name="id" required maxlength="16" pattern="[a-z0-9_\-]{1,16}"></label>
+  <label>Bezeichnung <input name="bezeichnung" maxlength="{{ max_bezeichnung }}"></label>
+  <button>Anlegen</button>
+</form>
 {% endblock %}

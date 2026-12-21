@@ -69,7 +69,7 @@ Themen, Nachrichtenformate und Zustellregeln zwischen Website, Pager und Funksen
 | `received_at` | ISO 8601 | nein | Empfangszeit |
 | `acked_at` | ISO 8601 | nein | Zeit des Tastendrucks; fehlt sie, nimmt der Server die Eingangszeit |
 
-**Status (`pager/<id>/status`)**: `battery_v` (V), `battery_pct` (%), `rssi` (dBm), `lte` (bool), `fw` (Text). Weitere Felder werden ignoriert.
+**Status (`pager/<id>/status`)**: `battery_v` (V), `battery_pct` (%), `rssi` (dBm), `lte` (bool), `fw` (Text). Weitere Felder werden ignoriert. Der Pager sendet nach jedem Verbinden und dann alle 30 min, mit retain. Fehlen `battery_v`/`battery_pct`, ist kein Akku messbar (z. B. Betrieb am USB in Phase 1). `rssi` ist im WLAN die WLAN-Signalstärke, über LTE-M die Mobilfunk-Signalstärke.
 
 ## Regeln
 
