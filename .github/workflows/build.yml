@@ -66,7 +66,8 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q mosquitto
           sudo systemctl stop mosquitto || true   # die Tests starten eigene Broker
           # AppArmor erlaubt Mosquitto sonst nur Konfigurationen unter /etc/mosquitto
-          if [ -f /etc/apparmor.d/usr.sbin.mosquitto ]; then sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mosquitto || true; fi
+          for f in /etc/apparmor.d/*mosquitto*; do [ -f "$f" ] && echo "AppArmor: $f" && sudo apparmor_parser -R "$f" || true; done
+          sudo aa-status 2>/dev/null | grep -i mosquitto || echo "kein AppArmor-Profil für mosquitto aktiv"
           pip install -r server/web/requirements.txt -r tools/simulator/requirements.txt pytest
       - name: Tests
         run: |
