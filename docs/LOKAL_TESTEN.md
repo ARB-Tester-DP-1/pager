@@ -159,6 +159,8 @@ Ausgabe:
 | `--id p02` | spielt einen zweiten Pager (vorher in `.env` bei `PAGER_GERAETE=p01,p02` eintragen) |
 | `--status 10` | sendet alle 10 s den Status statt alle 60 s |
 
+Alle Optionen, Testszenarien und Interna: [Wiki: Simulator](wiki/Simulator.md).
+
 ---
 
 ## 5. Ausprobieren

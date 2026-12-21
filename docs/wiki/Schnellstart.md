@@ -29,6 +29,8 @@ cd tools/simulator
 python pager_sim.py --manuell
 ```
 
+Alles über den Simulator (Optionen, 9 Testszenarien, mehrere Pager, TLS): [Simulator](Simulator.md).
+
 Ausführlich mit Windows-Hinweisen und Fehlertabelle: [LOKAL_TESTEN.md](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/LOKAL_TESTEN.md).
 
 ## B – Den Pager bauen
