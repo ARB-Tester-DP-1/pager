@@ -620,6 +620,14 @@ Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Page
 - [ ] Stromverbrauch messen und Laufzeit eintragen
 - [ ] Gehäuse entwerfen
 
+### Erkenntnisse aus der Planungsprüfung
+
+- [ ] **Funkweg ist nicht unabhängig:** Die Funksendeeinheit bekommt ihre Nachrichten vom Pi 4 über VPN, also über das Internet. Fallen dort Strom oder Internet aus, sind beide Wege tot. Lösung: Sender direkt neben den Pi 4 stellen oder den Broker auf einen Server im Rechenzentrum verlegen.
+- [ ] **SX1278 im Dauerempfang leert den Akku:** etwa 10–12 mA, bei 1000 mAh allein rund 4 Tage. Empfang takten (Kanalprüfung/CAD) und beim Sender eine lange Präambel verwenden.
+- [ ] **Reichweite 433 MHz begrenzt:** Mit 10 mW je nach Gelände einige hundert Meter bis wenige Kilometer. Der Funkweg bleibt ein lokaler Zusatz.
+- [ ] **Baugröße:** ESP32-Board, Waveshare-Board, Lader und Funkmodul werden zusammen zu groß. Vor Phase 3 prüfen, ob das **LilyGO T-SIM7080G-S3** (ESP32-S3, SIM7080G, Lader und Energieverwaltung auf einer Platine) eingesetzt wird. Langfristig eigene Platine.
+- [ ] **Reihenfolge:** Den Funkweg erst angehen, wenn der Mobilfunkweg zuverlässig läuft und der Stromverbrauch gemessen ist.
+
 ---
 
 ## 13. Repository-Struktur
