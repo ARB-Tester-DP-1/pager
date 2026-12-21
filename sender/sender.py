@@ -21,11 +21,10 @@ USER = os.getenv("MQTT_USER", "sender")
 PASSWORD = os.getenv("MQTT_PASSWORD", "")
 CA_CERT = os.getenv("MQTT_CA", "/etc/pager/ca.crt")
 
-MAX_TEXT_BYTES = 64          # Funk-Nutzlast, siehe docs/wiki/Funk-433-MHz.md
-AIRTIME_S = 2.5              # geschätzte Sendedauer pro Nachricht (Präambel + Daten)
+MAX_TEXT_BYTES = 160         # Funk-Nutzlast (Paketformat v2), siehe docs/wiki/Konzept-Funk.md
+AIRTIME_S = 3.0              # Sendedauer bei voller Länge (Präambel + 180 Byte), tools/rechner/funk.py
 DUTY_CYCLE = 0.10            # max. 10 % pro Stunde (433,05–434,79 MHz)
-
-_sendezeiten = deque()       # Zeitpunkte der Sendungen der letzten Stunde
+MAX_ALTER_S = 10 * 60        # wartende Meldungen, die älter sind, werden nicht mehr gefunkt
 
 
 def kuerzen(text: str, max_bytes: int = MAX_TEXT_BYTES) -> bytes:
@@ -36,20 +35,53 @@ def kuerzen(text: str, max_bytes: int = MAX_TEXT_BYTES) -> bytes:
     return roh[: max_bytes - 3].decode("utf-8", errors="ignore").encode("utf-8") + "…".encode("utf-8")
 
 
-def duty_cycle_frei() -> bool:
-    jetzt = time.monotonic()
-    while _sendezeiten and jetzt - _sendezeiten[0] > 3600:
-        _sendezeiten.popleft()
-    return (len(_sendezeiten) + 1) * AIRTIME_S <= 3600 * DUTY_CYCLE
+class Funkwarteschlange:
+    """Hält die Duty-Cycle-Grenze ein, ohne Meldungen zu verlieren.
+
+    Ist das Budget der letzten Stunde aufgebraucht, wartet die Meldung und wird gesendet,
+    sobald wieder Sendezeit frei ist. Nur Meldungen, die länger als MAX_ALTER_S warten,
+    werden verworfen, weil ein so alter Alarm eher verwirrt als hilft.
+    """
+
+    def __init__(self, uhr=time.monotonic, sender=None):
+        self.uhr = uhr
+        self.sender = sender or self._ausgeben
+        self.sendezeiten: deque[float] = deque()   # Zeitpunkte der Sendungen der letzten Stunde
+        self.wartend: deque[tuple[float, str, bytes]] = deque()
+        self.verworfen: list[str] = []
+
+    def _frei(self) -> bool:
+        jetzt = self.uhr()
+        while self.sendezeiten and jetzt - self.sendezeiten[0] > 3600:
+            self.sendezeiten.popleft()
+        return (len(self.sendezeiten) + 1) * AIRTIME_S <= 3600 * DUTY_CYCLE
+
+    def neu(self, msg_id: str, text: bytes) -> None:
+        self.wartend.append((self.uhr(), msg_id, text))
+        self.abarbeiten()
+
+    def abarbeiten(self) -> None:
+        """Regelmäßig aufrufen (z. B. jede Sekunde)."""
+        while self.wartend:
+            eingang, msg_id, text = self.wartend[0]
+            if self.uhr() - eingang > MAX_ALTER_S:
+                self.wartend.popleft()
+                self.verworfen.append(msg_id)
+                print(f"[Funk] {msg_id} verworfen: wartete länger als {MAX_ALTER_S // 60} min")
+                continue
+            if not self._frei():
+                return                          # später erneut versuchen
+            self.wartend.popleft()
+            self.sendezeiten.append(self.uhr())
+            self.sender(msg_id, text)
+
+    @staticmethod
+    def _ausgeben(msg_id: str, text: bytes) -> None:
+        # TODO: an SX1278 bzw. an den Funk-ESP32 (serielle Schnittstelle) übergeben
+        print(f"[Funk] {msg_id}: {text.decode('utf-8')}")
 
 
-def funk_senden(msg_id: str, text: bytes) -> None:
-    if not duty_cycle_frei():
-        print(f"[Funk] {msg_id} NICHT gesendet: Duty-Cycle-Grenze erreicht")
-        return
-    _sendezeiten.append(time.monotonic())
-    # TODO: an SX1278 bzw. an den Funk-ESP32 (serielle Schnittstelle) übergeben
-    print(f"[Funk] {msg_id}: {text.decode('utf-8')}")
+warteschlange = Funkwarteschlange()
 
 
 def on_connect(client, userdata, flags, reason_code, properties):
@@ -71,7 +103,7 @@ def on_message(client, userdata, msg):
     except (ValueError, KeyError, TypeError) as e:
         print("Ungültige Nachricht verworfen:", e)
         return
-    funk_senden(msg_id, kuerzen(text))
+    warteschlange.neu(msg_id, kuerzen(text))
 
 
 def main():
@@ -84,8 +116,11 @@ def main():
     client.on_connect = on_connect
     client.on_message = on_message
     client.reconnect_delay_set(min_delay=1, max_delay=60)
-    client.connect(BROKER, PORT, keepalive=60)
-    client.loop_forever(retry_first_connection=True)
+    client.connect_async(BROKER, PORT, keepalive=60)
+    client.loop_start()
+    while True:                       # wartende Funkmeldungen abarbeiten
+        time.sleep(1)
+        warteschlange.abarbeiten()
 
 
 if __name__ == "__main__":

@@ -1,18 +1,25 @@
 {% extends "base.html" %}
 {% block titel %}Benutzer{% endblock %}
-{% block seitentitel %}{% with titel="Benutzer", text="Wer sich an der Website anmelden darf. Alle Benutzer haben dieselben Rechte." %}{% include "_seitentitel.html" %}{% endwith %}{% endblock %}
+{% block seitentitel %}{% with titel="Benutzer", text="Wer sich an der Website anmelden darf. Alle dürfen Meldungen senden; Benutzer verwalten dürfen nur Administratoren." %}{% include "_seitentitel.html" %}{% endwith %}{% endblock %}
 {% block inhalt %}
 <div class="tabelle-rahmen schmal"><table class="liste">
-  <thead><tr><th>Name</th><th>Aktion</th></tr></thead>
+  <thead><tr><th>Name</th><th>Rolle</th>{% if ist_admin %}<th>Aktion</th>{% endif %}</tr></thead>
   <tbody>
-  {% for n in namen %}
+  {% for z in zeilen %}{% set n = z.name %}
     <tr>
-      <td><strong>{{ n }}</strong>{% if n == benutzer %} <span class="etikett grau">angemeldet</span>{% endif %}</td>
-      <td>{% if n != benutzer %}
+      <td data-titel="Name"><strong>{{ n }}</strong>{% if n == benutzer %} <span class="etikett grau">angemeldet</span>{% endif %}</td>
+      <td data-titel="Rolle">{{ 'Administrator' if z.admin else 'Benutzer' }}</td>
+      {% if ist_admin %}<td data-titel="Aktion">
+        <form method="post" action="{{ url_for('benutzer_admin', name=n) }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <input type="hidden" name="admin" value="{{ '0' if z.admin else '1' }}">
+          <button class="link">{{ 'Admin-Rechte entziehen' if z.admin else 'zum Administrator machen' }}</button>
+        </form>
+        {% if n != benutzer %} ·
         <form method="post" action="{{ url_for('benutzer_loeschen', name=n) }}" class="inline" onsubmit="return confirm('{{ n }} wirklich löschen?')">
           <input type="hidden" name="csrf" value="{{ csrf_token() }}">
           <button class="link">löschen</button>
-        </form>{% endif %}</td>
+        </form>{% endif %}</td>{% endif %}
     </tr>
   {% endfor %}
   </tbody>
@@ -28,13 +35,18 @@
   <div class="aktionen"><button>Passwort ändern</button></div>
 </form>
 
+{% if ist_admin %}
 <form method="post" action="{{ url_for('benutzer_neu') }}" class="formular kasten">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <h2>Neuen Benutzer anlegen</h2>
   <label>Name <input name="name" required maxlength="32" pattern="[A-Za-z0-9._\-]{2,32}" autocomplete="off"></label>
   <label>Passwort <small>(mind. {{ min_pw }} Zeichen)</small> <input type="password" name="passwort" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
   <label>Wiederholen <input type="password" name="passwort2" required minlength="{{ min_pw }}" autocomplete="new-password"></label>
+  <label class="inline"><input type="checkbox" name="admin" value="1"> Administrator (darf Benutzer verwalten)</label>
   <div class="aktionen"><button>Anlegen</button></div>
 </form>
+{% else %}
+<p class="kasten">Benutzer anlegen und löschen dürfen nur Administratoren.</p>
+{% endif %}
 </div>
 {% endblock %}

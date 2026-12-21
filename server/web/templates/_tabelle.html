@@ -10,7 +10,9 @@
       <td data-titel="An"><strong>{{ n.geraet }}</strong>{% if n.prio == 'hoch' %}<br><span class="etikett rot">hoch</span>{% endif %}</td>
       <td data-titel="Meldung"><span class="mehrzeilig">{{ n.text }}</span><br><small>{{ n.msg_id }}, von {{ n.absender }}</small></td>
       <td data-titel="Status">{% if n.quittiert %}{% set d = n.gesendet | dauer(n.quittiert) %}<span class="etikett gruen">quittiert</span><br><small>{% if d %}nach {{ d }} {% endif %}über {{ n.via | upper }}</small>
-          {% else %}<span class="etikett grau">offen</span>{% endif %}</td>
+          {% elif n.zustand == 'fehler' %}<span class="etikett rot">nicht gesendet</span><br><small>Broker nicht erreichbar</small>
+          {% elif n.zustand == 'wartet' %}<span class="etikett grau">wartet</span><br><small>noch nicht beim Broker</small>
+          {% else %}<span class="etikett grau">offen</span><br><small>beim Broker, nicht quittiert</small>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>

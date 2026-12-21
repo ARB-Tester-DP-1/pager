@@ -11,12 +11,19 @@ import app as pager_app  # noqa: E402
 
 
 class FakeMqtt:
-    def __init__(self, ok=True):
-        self.gesendet, self.ok = [], ok
+    """Ersatz für MqttBruecke. ok=False: keine Verbindung zum Broker."""
 
-    def publish(self, topic, payload, qos=1):
+    def __init__(self, ok=True):
+        import threading
+        self.gesendet = []
+        self.verbunden = threading.Event()
+        if ok:
+            self.verbunden.set()
+        self.antwort = "unterwegs"
+
+    def publish(self, topic, payload, qos=1, msg_id=None):
         self.gesendet.append((topic, json.loads(payload), qos))
-        return self.ok
+        return self.antwort
 
 
 @pytest.fixture
@@ -109,7 +116,7 @@ def test_broker_weg(tmp_path):
     r = c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "x",
                                 "csrf": csrf(c, "/")}, follow_redirects=True)
     assert "nicht gesendet" in r.get_data(as_text=True)
-    assert "Noch keine Nachrichten" in c.get("/verlauf").get_data(as_text=True)
+    assert "etikett rot\">nicht gesendet" in c.get("/verlauf").get_data(as_text=True)
 
 
 def test_status_und_muell(umgebung):

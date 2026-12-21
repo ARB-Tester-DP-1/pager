@@ -1008,22 +1008,22 @@ sudo apt install -y python3-venv
 cd ~/pager/server/web
 python3 -m venv venv
 source venv/bin/activate
-pip install flask paho-mqtt bcrypt
+pip install -r requirements.txt
 ```
 
 **Funktionen, die das Backend braucht:**
 
 | Route | Funktion |
 |---|---|
-| `GET /login`, `POST /login` | Anmeldung, Passwort mit bcrypt prüfen |
+| `GET /login`, `POST /login` | Anmeldung, Passwort-Hash (Werkzeug) prüfen, Sperre nach 5 Fehlversuchen |
 | `GET /` | Formular: Pager auswählen, Priorität, Text (max. 160 Zeichen) |
-| `POST /senden` | `msg_id` erzeugen (Datum + laufende Nummer), in DB speichern, auf MQTT veröffentlichen |
+| `POST /senden` | `msg_id` erzeugen und Meldung speichern (eine Transaktion), dann auf MQTT veröffentlichen |
 | `GET /verlauf` | Tabelle: Zeit, Text, Status (gesendet / quittiert), Weg |
 | `GET /geraete` | letzter Status je Pager: Akku, Signal, zuletzt gesehen |
 
 Ein MQTT-Client im Backend abonniert `pager/+/ack` und `pager/+/status` und aktualisiert die Datenbank.
 
-> Den Code für die Website schreiben wir in einem eigenen Schritt, wenn Phase 3B läuft.
+> Der Code liegt in [`server/web/`](../server/web/), Beschreibung im [Wiki: Website](wiki/Website.md). Vor dem ersten Start einen festen `SECRET_KEY` (mind. 32 Zeichen) in die Umgebungsdatei schreiben, sonst startet die Website nicht.
 
 ### Schritt 3.12 – Nginx und HTTPS
 
@@ -1069,7 +1069,8 @@ After=network-online.target mosquitto.service
 User=pi
 WorkingDirectory=/home/pi/pager/server/web
 EnvironmentFile=/etc/pager/web.env
-ExecStart=/home/pi/pager/server/web/venv/bin/python app.py
+# Waitress statt Flask-Entwicklungsserver; genau EIN Prozess (feste MQTT-Client-ID)
+ExecStart=/home/pi/pager/server/web/venv/bin/python app.py serve
 Restart=always
 
 [Install]

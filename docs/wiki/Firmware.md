@@ -102,15 +102,17 @@ stateDiagram-v2
 
 1. Nachricht kommt über LTE (MQTT) oder Funk (SX1278).
 2. `msg_id` mit den letzten 20 gespeicherten IDs vergleichen. Bekannt → verwerfen.
-3. Nachricht im Ringspeicher ablegen (letzte 10 Nachrichten, zusätzlich im Flash, damit sie einen Neustart überstehen).
+3. *(geplant, [#45](https://github.com/ARB-Tester-DP-1/pager/issues/45))* Nachricht im Ringspeicher ablegen (letzte 10 Nachrichten, zusätzlich im Flash, damit sie einen Neustart überstehen). **Heute** gibt es nur eine offene Meldung: eine zweite ersetzt die erste.
 4. Alarm: Vibrationsmuster nach Priorität, LED blinkt, Text und Weg („LTE“ / „FUNK“) im Display.
 5. Taster 1 → Alarm stoppen, Quittung per MQTT senden.
-6. Kein LTE → Quittung in einer Warteschlange speichern und senden, sobald LTE wieder da ist.
+6. *(geplant, [#23](https://github.com/ARB-Tester-DP-1/pager/issues/23))* Kein LTE → Quittung in einer Warteschlange speichern und senden, sobald LTE wieder da ist. **Heute** geht eine Quittung ohne Verbindung verloren.
 
 | Priorität | Vibrationsmuster | Dauer |
 |---|---|---|
-| `normal` | 2 × kurz | einmalig |
+| `normal` | 500 ms an / 500 ms aus (geplant: 2 × kurz, einmalig) | bis zur Quittung, max. 60 s |
 | `hoch` | 500 ms an / 500 ms aus | bis zur Quittung, max. 60 s |
+
+Den Unterschied zwischen den Prioritäten macht heute der Piepser (Wechselton bzw. 3 kurze Töne, siehe `include/toene.h`).
 
 **Verbindungsüberwachung:**
 - MQTT-Keep-Alive 300 s, angepasst an eDRX.
