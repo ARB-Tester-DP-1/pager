@@ -3,31 +3,43 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#ffffff">
   <title>{% block titel %}Pager{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <header>
-    <strong>📟 Pager</strong>
-    {% if benutzer %}
-    <nav>
-      <a href="{{ url_for('start') }}">Senden</a>
-      <a href="{{ url_for('verlauf') }}">Verlauf</a>
-      <a href="{{ url_for('geraete') }}">Geräte</a>
-      <a href="{{ url_for('benutzer') }}">Benutzer</a>
-      <form method="post" action="{{ url_for('logout') }}" class="inline">
-        <input type="hidden" name="csrf" value="{{ csrf_token() }}">
-        <button class="link">Abmelden</button>
-      </form>
-    </nav>
-    {% endif %}
+  <header class="seitenkopf">
+    <div class="seitenkopf-innen">
+      <a class="marke" href="{{ url_for('start') }}"><span class="marke-zeichen" aria-hidden="true"></span>Pager</a>
+      {% if benutzer %}
+      <nav class="hauptnav">
+        {% set ep = request.endpoint %}
+        <a href="{{ url_for('start') }}" class="{{ 'aktiv' if ep == 'start' }}">Senden</a>
+        <a href="{{ url_for('verlauf') }}" class="{{ 'aktiv' if ep == 'verlauf' }}">Verlauf</a>
+        <a href="{{ url_for('geraete') }}" class="{{ 'aktiv' if ep == 'geraete' }}">Geräte</a>
+        <a href="{{ url_for('benutzer') }}" class="{{ 'aktiv' if ep == 'benutzer' }}">Benutzer</a>
+        <form method="post" action="{{ url_for('logout') }}" class="inline">
+          <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+          <button class="link">Abmelden</button>
+        </form>
+      </nav>
+      {% endif %}
+    </div>
   </header>
+  <div class="meldungen">
   {% if benutzer and not mqtt_ok %}
   <div class="meldung fehler">Keine Verbindung zum MQTT-Broker.</div>
   {% endif %}
   {% for kat, text in get_flashed_messages(with_categories=true) %}
   <div class="meldung {{ kat }}">{{ text }}</div>
   {% endfor %}
+  </div>
   <main>{% block inhalt %}{% endblock %}</main>
+  <footer class="fuss">
+    <div class="fuss-innen">
+      <span>Pager · privates Bastelprojekt</span>
+      <span>Kein Ersatz für einen offiziellen Meldeempfänger</span>
+    </div>
+  </footer>
 </body>
 </html>
