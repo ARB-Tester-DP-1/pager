@@ -323,6 +323,12 @@ def benutzer_entfernen(pfad: str, name: str, ausfuehrender: str) -> None:
         con.execute("DELETE FROM sitzungen WHERE name = ?", (name,))
 
 
+@functools.lru_cache(maxsize=1)
+def ersatz_hash() -> str:
+    """Fester Hash für unbekannte Namen, damit die Prüfung gleich lange dauert."""
+    return generate_password_hash(secrets.token_hex(16))
+
+
 def sichere_weiterleitung(ziel: str | None) -> str:
     """Nur eigene Pfade. Browser entfernen Tab/CR/LF und lesen \\ wie /, daher nur eine feste
     Zeichenauswahl erlauben; „//“ am Anfang wäre ein fremder Host."""
@@ -755,15 +761,24 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 return render_template("login.html"), 429
             zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
                 if BENUTZERNAME.fullmatch(name) else None
-            if zeile and check_password_hash(zeile["pw_hash"], request.form.get("passwort", "")):
+            # Auch bei unbekanntem Namen einen Hash prüfen, sonst verrät die Antwortzeit, ob es
+            # den Namen gibt (F7)
+            pw_hash = zeile["pw_hash"] if zeile else ersatz_hash()
+            token = secrets.token_urlsafe(32)
+            angelegt = 0
+            if check_password_hash(pw_hash, request.form.get("passwort", "")) and zeile:
+                db().execute("DELETE FROM sitzungen WHERE erstellt < ?", (time.time() - SITZUNG_S,))
+                # Sitzung nur anlegen, wenn das Passwort seit der Prüfung nicht geändert wurde (F5):
+                # Prüfen und Einfügen in einer Anweisung, ein Passwortwechsel löscht danach alle
+                angelegt = db().execute(
+                    "INSERT INTO sitzungen(token, name, erstellt) SELECT ?, ?, ? "
+                    "WHERE EXISTS (SELECT 1 FROM benutzer WHERE name = ? AND pw_hash = ?)",
+                    (token, name, time.time(), name, pw_hash)).rowcount
+                db().commit()
+            if angelegt:
                 with fehl_lock:
                     fehlversuche.pop(schluessel, None)
                 session.clear()
-                token = secrets.token_urlsafe(32)
-                db().execute("DELETE FROM sitzungen WHERE erstellt < ?", (time.time() - SITZUNG_S,))
-                db().execute("INSERT INTO sitzungen(token, name, erstellt) VALUES (?, ?, ?)",
-                             (token, name, time.time()))
-                db().commit()
                 session.permanent = True                      # Cookie mit Ablaufzeit
                 session["benutzer"] = name
                 session["sid"] = token
@@ -963,7 +978,16 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         zeile = con.execute("SELECT pw_hash FROM benutzer WHERE name = ?",
                             (session["benutzer"],)).fetchone()
         neu = request.form.get("neu", "")
-        if not check_password_hash(zeile["pw_hash"], request.form.get("alt", "")):
+        # gleicher Zähler wie beim Login: auch hier lässt sich sonst das Passwort erraten (F6)
+        schluessel = (request.remote_addr or "?", session["benutzer"].lower())
+        if not versuch_anmelden(schluessel):
+            flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
+            return benutzer(), 429
+        alt_ok = check_password_hash(zeile["pw_hash"], request.form.get("alt", ""))
+        if alt_ok:
+            with fehl_lock:
+                fehlversuche.pop(schluessel, None)
+        if not alt_ok:
             flash("Bisheriges Passwort ist falsch", "fehler")
         elif neu != request.form.get("neu2", ""):
             flash("Neue Passwörter stimmen nicht überein", "fehler")
