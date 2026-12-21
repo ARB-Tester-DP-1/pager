@@ -1,0 +1,194 @@
+"""Nachprüfung: Weiterleitung (W2), Sitzungen (W3), Login-Sperre (K6), CSRF (K7), letzter Admin (K8)."""
+import concurrent.futures as cf
+import gc
+import sys
+import threading
+import tracemalloc
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import app as pager_app  # noqa: E402
+from test_app import FakeMqtt, anmelden, csrf  # noqa: E402
+
+PW = "geheimes-passwort"
+
+
+@pytest.fixture
+def umgebung(tmp_path):
+    db = str(tmp_path / "t.db")
+    app = pager_app.create_app({"DB": db, "TESTING": True, "SECRET_KEY": "x" * 32}, mqtt=FakeMqtt())
+    pager_app.benutzer_anlegen(db, "anna", PW)
+    return app, db
+
+
+# --------------------------------------------------------------------------- W2
+@pytest.mark.parametrize("ziel", ["//boese.example", "/\t/boese.example", "/\r/boese.example",
+                                  "/\n/boese.example", "/\\boese.example", "/\\\\boese.example",
+                                  "https://boese.example", "/\x00/boese.example",
+                                  "/ /boese.example"])
+def test_w2_keine_weiterleitung_nach_aussen(umgebung, ziel):
+    app, _ = umgebung
+    c = app.test_client()
+    r = c.post("/login", query_string={"weiter": ziel},
+               data={"name": "anna", "passwort": PW, "csrf": csrf(c)})
+    assert r.status_code == 302
+    ort = r.headers["Location"]
+    assert ort == "/" or (ort.startswith("/") and not ort.startswith("//") and "boese" not in ort), ort
+
+
+def test_w2_eigener_pfad_bleibt(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    r = c.post("/login", query_string={"weiter": "/verlauf?x=1"},
+               data={"name": "anna", "passwort": PW, "csrf": csrf(c)})
+    assert r.headers["Location"] == "/verlauf?x=1"
+
+
+# --------------------------------------------------------------------------- W3
+def _neue_sitzung(app):
+    c = app.test_client()
+    anmelden(c)
+    assert c.get("/").status_code == 200
+    return c
+
+
+def test_w3_passwortwechsel_beendet_andere_sitzungen(umgebung):
+    app, _ = umgebung
+    hier, dort = _neue_sitzung(app), _neue_sitzung(app)
+    r = hier.post("/benutzer/passwort", data={"alt": PW, "neu": "ganz-neues-passwort",
+                                              "neu2": "ganz-neues-passwort", "csrf": csrf(hier, "/benutzer")})
+    assert r.status_code == 302
+    assert hier.get("/").status_code == 200                       # die eigene Sitzung bleibt
+    r = dort.get("/")
+    assert r.status_code == 302 and "/login" in r.headers["Location"]
+
+
+def test_w3_kopiertes_cookie_gilt_nach_abmelden_nicht(umgebung):
+    app, _ = umgebung
+    c = _neue_sitzung(app)
+    cookie = c.get_cookie("session").value
+    c.post("/logout", data={"csrf": csrf(c, "/")})
+    kopie = app.test_client()
+    kopie.set_cookie("session", cookie)
+    r = kopie.get("/")
+    assert r.status_code == 302 and "/login" in r.headers["Location"]
+
+
+def test_w3_sitzung_laeuft_ab(umgebung, monkeypatch):
+    app, _ = umgebung
+    c = _neue_sitzung(app)
+    spaeter = pager_app.time.time() + pager_app.SITZUNG_S + 60
+    monkeypatch.setattr(pager_app.time, "time", lambda: spaeter)
+    r = c.get("/")
+    assert r.status_code == 302 and "/login" in r.headers["Location"]
+
+
+def test_w3_cookie_ablauf_gesetzt(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    r = c.post("/login", data={"name": "anna", "passwort": PW, "csrf": csrf(c)})
+    assert "Expires=" in r.headers["Set-Cookie"]
+
+
+# --------------------------------------------------------------------------- K6
+def test_k6_parallele_versuche_zaehlen(umgebung):
+    app, _ = umgebung
+    geprueft = []
+    echt = pager_app.check_password_hash
+
+    def zaehlen(*a):
+        geprueft.append(1)
+        return echt(*a)
+    pager_app.check_password_hash = zaehlen
+    try:
+        def versuch(_):
+            c = app.test_client()
+            return c.post("/login", data={"name": "anna", "passwort": "falsch", "csrf": csrf(c)}).status_code
+        with cf.ThreadPoolExecutor(20) as ex:
+            codes = list(ex.map(versuch, range(20)))
+    finally:
+        pager_app.check_password_hash = echt
+    assert len(geprueft) <= pager_app.MAX_FEHLVERSUCHE, len(geprueft)
+    assert codes.count(429) >= 20 - pager_app.MAX_FEHLVERSUCHE
+
+
+def test_k6_lange_namen_kosten_keinen_speicher(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    token = csrf(c)
+    # großer Name: die Anfrage wird abgewiesen (zu groß)
+    r = c.post("/login", data={"name": "x" * 400_000, "passwort": "falsch", "csrf": token})
+    assert r.status_code == 413
+    # knapp unter der Grenze: viele verschiedene lange Namen dürfen nicht im Speicher bleiben
+    gc.collect()
+    tracemalloc.start()
+    vorher = tracemalloc.get_traced_memory()[0]
+    for i in range(300):
+        c.post("/login", data={"name": f"{i}" + "x" * 60_000, "passwort": "falsch", "csrf": token})
+    del r
+    gc.collect()
+    zuwachs = tracemalloc.get_traced_memory()[0] - vorher
+    tracemalloc.stop()
+    assert zuwachs < 1_000_000, f"{zuwachs / 1e6:.1f} MB"   # ohne Kürzung wären es ≈ 18 MB
+
+
+# --------------------------------------------------------------------------- K7
+def test_k7_csrf_mit_umlaut_400(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    csrf(c)
+    r = c.post("/login", data={"name": "anna", "passwort": PW, "csrf": "ä" * 43})
+    assert r.status_code == 400
+
+
+# --------------------------------------------------------------------------- K8
+def test_k8_letzter_admin_bleibt_auch_parallel(tmp_path):
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, [])
+    for _ in range(50):
+        with pager_app.db_verbinden(db) as con:
+            con.execute("DELETE FROM benutzer")
+        pager_app.benutzer_anlegen(db, "anna", PW)
+        pager_app.benutzer_anlegen(db, "bert", PW, admin=True)
+        start = threading.Barrier(2)
+
+        def entziehen(name):
+            start.wait()
+            try:
+                pager_app.admin_setzen(db, name, False)
+            except ValueError:
+                pass
+        ts = [threading.Thread(target=entziehen, args=(n,)) for n in ("anna", "bert")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        with pager_app.db_verbinden(db) as con:
+            assert con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1").fetchone()[0] >= 1
+
+
+def test_k8_gegenseitig_loeschen_laesst_einen_admin(tmp_path):
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, [])
+    for _ in range(50):
+        with pager_app.db_verbinden(db) as con:
+            con.execute("DELETE FROM benutzer")
+        pager_app.benutzer_anlegen(db, "anna", PW)
+        pager_app.benutzer_anlegen(db, "bert", PW, admin=True)
+        start = threading.Barrier(2)
+
+        def loeschen(wer, wen):
+            start.wait()
+            try:
+                pager_app.benutzer_entfernen(db, wen, wer)
+            except ValueError:
+                pass
+        ts = [threading.Thread(target=loeschen, args=p) for p in (("anna", "bert"), ("bert", "anna"))]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        with pager_app.db_verbinden(db) as con:
+            assert con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1").fetchone()[0] >= 1

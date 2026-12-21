@@ -137,11 +137,16 @@ def test_a3_parallel_eindeutige_ids_ohne_fehler(umgebung):
         return alt(*a, **kw)
     mqtt.publish = publish
 
-    def senden(i):
+    clients = []
+    for _ in range(8):                  # nacheinander anmelden (parallele Logins bremst die Sperre)
         cl = app.test_client()
         anmelden(cl)
+        clients.append((cl, csrf(cl, "/")))
+
+    def senden(i):
+        cl, token = clients[i]
         return cl.post("/senden", data={"geraet": "p01", "prio": "normal", "text": f"t{i}",
-                                        "csrf": csrf(cl, "/")}).status_code
+                                        "csrf": token}).status_code
     with cf.ThreadPoolExecutor(8) as ex:
         codes = list(ex.map(senden, range(8)))
     ids = [n["msg_id"] for _, n, _ in mqtt.gesendet]

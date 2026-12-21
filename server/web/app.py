@@ -40,6 +40,8 @@ OFFLINE_NACH_MIN = 2 * STATUS_INTERVALL_MIN + 5    # zwei verpasste Meldungen = 
 AKKU_WARNUNG_PCT = 20
 MAX_FEHLVERSUCHE = 5                               # danach Anmeldung gesperrt …
 SPERRE_S = 15 * 60                                 # … für 15 Minuten
+SITZUNG_S = 12 * 3600       # Anmeldung gilt höchstens 12 h
+MAX_ANFRAGE = 64 * 1024     # Byte je Anfrage; Formulare sind viel kleiner
 UNSICHERE_SCHLUESSEL = {"bitte-aendern", "change-me", "changeme", "geheim", "secret"}
 # Zustand einer Meldung: wartet (in die MQTT-Warteschlange gegeben, Broker hat noch nicht
 # bestätigt), gesendet (Broker hat PUBACK geschickt), fehler (gar nicht gesendet)
@@ -51,6 +53,11 @@ CREATE TABLE IF NOT EXISTS benutzer (
     name      TEXT UNIQUE NOT NULL,
     pw_hash   TEXT NOT NULL,
     admin     INTEGER NOT NULL DEFAULT 0     -- darf Benutzer verwalten
+);
+CREATE TABLE IF NOT EXISTS sitzungen (           -- eine Zeile je angemeldetem Browser
+    token     TEXT PRIMARY KEY,                  -- steht im (signierten) Cookie
+    name      TEXT NOT NULL,
+    erstellt  REAL NOT NULL                      -- time.time()
 );
 CREATE TABLE IF NOT EXISTS geraete (
     id          TEXT PRIMARY KEY,          -- z. B. p01
@@ -225,8 +232,24 @@ def benutzer_anlegen(pfad: str, name: str, passwort: str, admin: bool = False) -
                     (name, generate_password_hash(passwort), 1 if (admin or erster) else 0))
 
 
+class _Schreibtransaktion:
+    """BEGIN IMMEDIATE: Prüfen und Ändern laufen ohne andere Schreiber dazwischen."""
+
+    def __init__(self, pfad: str):
+        self.con = db_verbinden(pfad)
+        self.con.isolation_level = None
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.con.execute("BEGIN IMMEDIATE")
+        return self.con
+
+    def __exit__(self, typ, *_):
+        self.con.execute("ROLLBACK" if typ else "COMMIT")
+        self.con.close()
+
+
 def admin_setzen(pfad: str, name: str, admin: bool) -> None:
-    with db_verbinden(pfad) as con:
+    with _Schreibtransaktion(pfad) as con:
         if not admin:
             andere = con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?",
                                  (name,)).fetchone()[0]
@@ -234,6 +257,29 @@ def admin_setzen(pfad: str, name: str, admin: bool) -> None:
                 raise ValueError("Mindestens ein Administrator muss bleiben")
         if not con.execute("UPDATE benutzer SET admin = ? WHERE name = ?", (1 if admin else 0, name)).rowcount:
             raise ValueError("Unbekannter Benutzer")
+
+
+def benutzer_entfernen(pfad: str, name: str, ausfuehrender: str) -> None:
+    """Löscht einen Benutzer samt seinen Sitzungen. Der letzte Administrator bleibt."""
+    if name == ausfuehrender:
+        raise ValueError("Den eigenen Zugang kann man nicht löschen")
+    with _Schreibtransaktion(pfad) as con:
+        zeile = con.execute("SELECT admin FROM benutzer WHERE name = ?", (name,)).fetchone()
+        if not zeile:
+            raise ValueError("Unbekannter Benutzer")
+        if zeile["admin"] and con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?",
+                                          (name,)).fetchone()[0] == 0:
+            raise ValueError("Mindestens ein Administrator muss bleiben")
+        con.execute("DELETE FROM benutzer WHERE name = ?", (name,))
+        con.execute("DELETE FROM sitzungen WHERE name = ?", (name,))
+
+
+def sichere_weiterleitung(ziel: str | None) -> str:
+    """Nur eigene Pfade. Browser entfernen Tab/CR/LF und lesen \\ wie /, daher nur eine feste
+    Zeichenauswahl erlauben; „//“ am Anfang wäre ein fremder Host."""
+    if ziel and re.fullmatch(r"/(?![/\\])[A-Za-z0-9/_.~?&=%+-]*", ziel):
+        return ziel
+    return "/"
 
 
 def geraet_anlegen(pfad: str, gid: str, bezeichnung: str = "") -> None:
@@ -522,6 +568,8 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "0") == "1",
+        PERMANENT_SESSION_LIFETIME=dt.timedelta(seconds=SITZUNG_S),
+        MAX_CONTENT_LENGTH=MAX_ANFRAGE,
     )
     if test_config:
         app.config.update(test_config)
@@ -557,7 +605,9 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     def csrf_pruefen():
         if request.method == "POST":
             gesendet, erwartet = request.form.get("csrf"), session.get("csrf")
-            if not gesendet or not erwartet or not secrets.compare_digest(gesendet, erwartet):
+            # als Bytes vergleichen: compare_digest wirft bei Nicht-ASCII-Text sonst TypeError (500)
+            if not gesendet or not erwartet or not secrets.compare_digest(
+                    gesendet.encode("utf-8", "replace"), erwartet.encode("utf-8", "replace")):
                 abort(400, "Formular abgelaufen, bitte Seite neu laden")
 
     def login_noetig(f):
@@ -565,10 +615,15 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         def wrapper(*a, **kw):
             if "benutzer" not in session:
                 return redirect(url_for("login", weiter=request.path))
-            # gelöschte Benutzer verlieren sofort den Zugang
-            zeile = db().execute("SELECT admin FROM benutzer WHERE name = ?",
-                                 (session["benutzer"],)).fetchone()
-            if not zeile:
+            # Sitzung muss serverseitig noch bestehen: abgemeldet, Passwort geändert, Benutzer
+            # gelöscht oder älter als SITZUNG_S → ein kopiertes Cookie gilt nicht mehr
+            zeile = db().execute(
+                "SELECT b.admin, s.erstellt FROM sitzungen s JOIN benutzer b ON b.name = s.name "
+                "WHERE s.token = ? AND s.name = ?", (session.get("sid", ""), session["benutzer"])).fetchone()
+            if not zeile or time.time() - zeile["erstellt"] > SITZUNG_S:
+                if zeile:
+                    db().execute("DELETE FROM sitzungen WHERE token = ?", (session.get("sid", ""),))
+                    db().commit()
                 session.clear()
                 return redirect(url_for("login"))
             g.admin = bool(zeile["admin"])
@@ -587,11 +642,20 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     fehlversuche: dict[tuple[str, str], list[float]] = {}
     fehl_lock = threading.Lock()
 
-    def gesperrt(schluessel) -> bool:
+    def versuch_anmelden(schluessel) -> bool:
+        """Zählt den Versuch VOR der Passwortprüfung (sonst prüfen parallele Anfragen mehr als
+        MAX_FEHLVERSUCHE). Gibt False zurück, wenn gesperrt. Bei Erfolg wird der Zähler gelöscht."""
+        jetzt_ = time.monotonic()
         with fehl_lock:
-            zeiten = [t for t in fehlversuche.get(schluessel, []) if time.monotonic() - t < SPERRE_S]
-            fehlversuche[schluessel] = zeiten
-            return len(zeiten) >= MAX_FEHLVERSUCHE
+            if len(fehlversuche) > 1000:                     # alte Einträge aufräumen
+                for k in [k for k, v in fehlversuche.items() if not v or jetzt_ - v[-1] >= SPERRE_S]:
+                    del fehlversuche[k]
+            zeiten = [t for t in fehlversuche.get(schluessel, []) if jetzt_ - t < SPERRE_S]
+            if len(zeiten) >= MAX_FEHLVERSUCHE:
+                fehlversuche[schluessel] = zeiten
+                return False
+            fehlversuche[schluessel] = zeiten + [jetzt_]
+            return True
 
     @app.context_processor
     def vorlagen_daten():
@@ -603,26 +667,33 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
-            name = request.form.get("name", "")
+            name = request.form.get("name", "")[:64]          # lange Namen nicht im Speicher halten
             schluessel = (request.remote_addr or "?", name.lower())
-            if gesperrt(schluessel):
+            if not versuch_anmelden(schluessel):
                 flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
                 return render_template("login.html"), 429
-            zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone()
+            zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
+                if BENUTZERNAME.fullmatch(name) else None
             if zeile and check_password_hash(zeile["pw_hash"], request.form.get("passwort", "")):
                 with fehl_lock:
                     fehlversuche.pop(schluessel, None)
                 session.clear()
+                token = secrets.token_urlsafe(32)
+                db().execute("DELETE FROM sitzungen WHERE erstellt < ?", (time.time() - SITZUNG_S,))
+                db().execute("INSERT INTO sitzungen(token, name, erstellt) VALUES (?, ?, ?)",
+                             (token, name, time.time()))
+                db().commit()
+                session.permanent = True                      # Cookie mit Ablaufzeit
                 session["benutzer"] = name
-                weiter = request.args.get("weiter", "/")
-                return redirect(weiter if weiter.startswith("/") and not weiter.startswith("//") else "/")
-            with fehl_lock:
-                fehlversuche.setdefault(schluessel, []).append(time.monotonic())
+                session["sid"] = token
+                return redirect(sichere_weiterleitung(request.args.get("weiter")))
             flash("Benutzername oder Passwort falsch", "fehler")
         return render_template("login.html")
 
     @app.route("/logout", methods=["POST"])
     def logout():
+        db().execute("DELETE FROM sitzungen WHERE token = ?", (session.get("sid", ""),))
+        db().commit()
         session.clear()
         return redirect(url_for("login"))
 
@@ -816,6 +887,9 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 passwort_pruefen(neu)
                 con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ?",
                             (generate_password_hash(neu), session["benutzer"]))
+                # alle anderen Sitzungen dieses Benutzers beenden, die eigene bleibt
+                con.execute("DELETE FROM sitzungen WHERE name = ? AND token <> ?",
+                            (session["benutzer"], session.get("sid", "")))
                 con.commit()
                 flash("Passwort geändert", "ok")
             except ValueError as e:
@@ -826,17 +900,11 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     @login_noetig
     @admin_noetig
     def benutzer_loeschen(name):
-        con = db()
-        if name == session["benutzer"]:
-            flash("Den eigenen Zugang kann man nicht löschen", "fehler")
-        elif con.execute("SELECT admin FROM benutzer WHERE name = ?", (name,)).fetchone() and \
-                con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?", (name,)).fetchone()[0] == 0:
-            flash("Mindestens ein Administrator muss bleiben", "fehler")
-        elif con.execute("DELETE FROM benutzer WHERE name = ?", (name,)).rowcount:
-            con.commit()
+        try:
+            benutzer_entfernen(app.config["DB"], name, session["benutzer"])
             flash(f"Benutzer {name} gelöscht", "ok")
-        else:
-            flash("Unbekannter Benutzer", "fehler")
+        except ValueError as e:
+            flash(str(e), "fehler")
         return redirect(url_for("benutzer"))
 
     return app
@@ -881,6 +949,9 @@ def main(argv: list[str]) -> int:
         # Betrieb: Waitress statt Flask-Entwicklungsserver. Nur EIN Prozess, weil der
         # MQTT-Client eine feste Client-ID mit persistenter Sitzung hat.
         from waitress import serve
+        if os.getenv("COOKIE_SECURE", "0") != "1":
+            print("WARNUNG: COOKIE_SECURE ist nicht 1. Hinter HTTPS (Nginx) COOKIE_SECURE=1 setzen, "
+                  "sonst kann das Anmelde-Cookie unverschlüsselt übertragen werden.", file=sys.stderr)
         serve(create_app(), host=os.getenv("WEB_HOST", "127.0.0.1"),
               port=int(os.getenv("WEB_PORT", "5000")), **waitress_optionen())
         return 0

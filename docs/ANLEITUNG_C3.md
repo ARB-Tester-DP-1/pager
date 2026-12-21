@@ -1062,6 +1062,31 @@ sudo nginx -t && sudo systemctl reload nginx
 
 > Mit der eigenen CA zeigt der Browser eine Warnung, bis du `ca.crt` auf deinen Geräten als vertrauenswürdig importierst. Alternative: ein Let's-Encrypt-Zertifikat mit `certbot` (dafür muss zusätzlich Port 80 erreichbar sein).
 
+**Einstellungen der Website** (`/etc/pager/web.env`, nur für root und den Dienst lesbar):
+
+```bash
+sudo mkdir -p /etc/pager
+sudo nano /etc/pager/web.env
+```
+
+```ini
+# Schlüssel erzeugen: python3 -c "import secrets; print(secrets.token_hex(32))"
+SECRET_KEY=hier-den-erzeugten-Schlüssel-eintragen
+# Pflicht hinter HTTPS: Cookie nur über verschlüsselte Verbindungen
+COOKIE_SECURE=1
+PAGER_DB=/home/pi/pager/server/web/pager.db
+MQTT_HOST=127.0.0.1
+MQTT_PORT=8883
+MQTT_USER=web
+MQTT_PASSWORD=Passwort-des-MQTT-Benutzers-web
+MQTT_CA=/etc/mosquitto/certs/ca.crt
+```
+
+```bash
+sudo chown root:pi /etc/pager/web.env
+sudo chmod 640 /etc/pager/web.env
+```
+
 **Backend als Dienst** (`/etc/systemd/system/pager-web.service`). `pi` und `/home/pi` durch deinen Benutzernamen ersetzen, neuere Raspberry-Pi-OS-Versionen haben keinen Standardbenutzer `pi` mehr:
 
 ```ini

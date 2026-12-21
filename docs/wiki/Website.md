@@ -76,7 +76,7 @@ flowchart LR
 | `MQTT_USER`, `MQTT_PASSWORD` | – | Zugang (ab Phase 3: Benutzer `web`) |
 | `MQTT_CA` | – | CA-Zertifikat, schaltet TLS ein |
 | `MQTT_CLIENT_ID` | `web` | feste Client-ID für die persistente Sitzung |
-| `COOKIE_SECURE` | `0` | hinter HTTPS auf `1` |
+| `COOKIE_SECURE` | `0` | hinter HTTPS **auf `1` setzen** (`app.py serve` warnt sonst) |
 | `WEB_HOST`, `WEB_PORT` | `127.0.0.1`, `5000` | Adresse des Entwicklungsservers |
 
 ## Befehle
@@ -94,11 +94,12 @@ python -m pytest server/web/tests     # Tests
 |---|---|
 | Passwörter | nur als Hash (Werkzeug, PBKDF2/scrypt) |
 | CSRF | Token in jedem Formular, Vergleich mit `compare_digest` |
-| Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS |
-| Weiterleitung nach Login | nur auf eigene Pfade (kein offener Redirect) |
+| Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS. Jede Anmeldung bekommt einen Eintrag in `sitzungen`; Abmelden löscht ihn, ein Passwortwechsel beendet alle anderen Sitzungen des Benutzers, nach 12 h ist man abgemeldet. Ein kopiertes Cookie gilt danach nicht mehr |
+| Weiterleitung nach Login | nur auf eigene Pfade aus einer festen Zeichenauswahl (kein Tab, CR, LF, `\`, kein `//` am Anfang) |
+| Anfragegröße | höchstens 64 KB (HTTP 413) |
 | Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
 | Passwort ändern | nur mit dem bisherigen Passwort |
-| Passwortraten | nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
+| Passwortraten | jeder Versuch zählt schon vor der Prüfung (auch parallele), Benutzername auf 64 Zeichen gekürzt; nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
 | Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
 | Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |
 | Eingehende MQTT-Daten | nur Themen `ack`/`status`, gültige Geräte-IDs, geprüfte Felder und Typen, höchstens 2 KB |
