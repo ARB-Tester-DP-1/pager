@@ -18,7 +18,7 @@ Der zweite, vom Mobilfunknetz unabhängige Weg: Protokoll, Funkpaket, getakteter
 
 | Parameter | Wert |
 |---|---|
-| Frequenz | 434,0 MHz (innerhalb 433,05–434,79 MHz) |
+| Frequenz | 434,40 MHz (innerhalb 433,05–434,79 MHz, weg von 433,92 MHz), siehe [Konzept Funk](Konzept-Funk.md#5-frequenz-und-recht) |
 | Bandbreite | 125 kHz |
 | Spreading Factor | 9 |
 | Coding Rate | 4/5 |
@@ -26,6 +26,8 @@ Der zweite, vom Mobilfunknetz unabhängige Weg: Protokoll, Funkpaket, getakteter
 | Sendeleistung | so eingestellt, dass 10 mW ERP mit Antenne nicht überschritten werden |
 
 ## Funkpaket
+
+> **Wird ersetzt:** Dieses Format (Version 1) ist Klartext. Geplant ist Version 2 mit Verschlüsselung, Signatur und Wiederholschutz: [Konzept Funk, Paketformat](Konzept-Funk.md#6-paketformat-version-2).
 
 | Feld | Größe | Inhalt |
 |---|---|---|
@@ -51,7 +53,7 @@ Sender:  [—————— Präambel > 2,1 s ——————][Daten]
 2. Findet CAD eine Präambel, bleibt das Modul im Empfang, bis das Paket da ist.
 3. Der Sender schickt eine **Präambel, die länger ist als die Schlafpause**. So trifft jede Kanalprüfung des Pagers mindestens einmal auf sie.
 
-Ergebnis: Empfangsanteil ca. 5 %, also durchschnittlich ca. 0,6 mA statt 11 mA. Nachteil: bis zu 2 s mehr Verzögerung und eine längere Sendedauer, die gegen die Duty-Cycle-Grenze zählt.
+Ergebnis: Eine CAD-Prüfung dauert bei SF9 nur ca. 9 ms. Mit dem kurzen Aufwachen des ESP32 sind das im Mittel **ca. 0,09 mA** statt 11 mA (Rechnung: [Konzept Funk](Konzept-Funk.md#3-getakteter-empfang-korrigierte-rechnung)). Nachteil: bis zu 2 s mehr Verzögerung und eine längere Sendedauer, die gegen die Duty-Cycle-Grenze zählt.
 
 ## Reichweite
 

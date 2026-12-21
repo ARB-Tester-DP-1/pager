@@ -21,6 +21,8 @@
 - [Website](Website.md)
 - [Server und Broker](Server-und-Broker.md)
 - [Funk 433 MHz](Funk-433-MHz.md)
+- [Konzept Mobilfunk](Konzept-Mobilfunk.md)
+- [Konzept Funk](Konzept-Funk.md)
 - [Tests und CI](Tests-und-CI.md)
 - [Simulator](Simulator.md)
 
