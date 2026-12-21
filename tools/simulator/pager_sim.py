@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Pager-Simulator: verhält sich per MQTT wie ein echter Pager.
+
+- abonniert pager/<id>/alarm (QoS 1, persistente Sitzung)
+- erkennt doppelte msg_id
+- zeigt die Nachricht an und „vibriert“ im Terminal
+- quittiert automatisch nach N Sekunden oder per Enter (--manuell)
+- sendet regelmäßig einen Status mit simuliertem Akku
+
+Beispiele:
+    python pager_sim.py                       # lokaler Broker, Pager p01, Quittung nach 3 s
+    python pager_sim.py --manuell             # mit Enter quittieren
+    python pager_sim.py --id p02 --keine-quittung
+    python pager_sim.py --host pager.example.dyndns.org --port 8883 \\
+        --user p01 --password ... --ca ca.crt  # gegen den echten Broker (TLS)
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import json
+import queue
+import sys
+import threading
+import time
+
+import paho.mqtt.client as mqtt
+
+FW = "sim-0.1.0"
+
+
+def jetzt() -> str:
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+class Doppelerkennung:
+    """Merkt sich die letzten n msg_ids, genau wie die Firmware (20)."""
+
+    def __init__(self, n: int = 20):
+        self.ids = collections.deque(maxlen=n)
+
+    def schon_bekannt(self, msg_id: str) -> bool:
+        if msg_id in self.ids:
+            return True
+        self.ids.append(msg_id)
+        return False
+
+
+def nachricht_pruefen(payload: bytes) -> dict | None:
+    """Gibt das Nachrichtenobjekt zurück oder None, wenn es ungültig ist."""
+    try:
+        d = json.loads(payload)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(d, dict) or not d.get("msg_id"):
+        return None
+    d["msg_id"] = str(d["msg_id"])
+    d["text"] = str(d.get("text", ""))
+    d["prio"] = str(d.get("prio", "normal"))
+    return d
+
+
+class Simulator:
+    def __init__(self, args):
+        self.args = args
+        self.thema_alarm = f"pager/{args.id}/alarm"
+        self.thema_ack = f"pager/{args.id}/ack"
+        self.thema_status = f"pager/{args.id}/status"
+        self.doppelt = Doppelerkennung()
+        self.offen: "queue.Queue[dict]" = queue.Queue()
+        self.akku = 100.0
+        self.c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=args.id, clean_session=False)
+        if args.user:
+            self.c.username_pw_set(args.user, args.password or "")
+        if args.ca:
+            self.c.tls_set(ca_certs=args.ca)
+        self.c.on_connect = self.on_connect
+        self.c.on_disconnect = self.on_disconnect
+        self.c.on_message = self.on_message
+        self.c.reconnect_delay_set(1, 30)
+
+    # ---------------- MQTT
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            print(f"✖ Verbindung abgelehnt: {reason_code}")
+            return
+        client.subscribe(self.thema_alarm, qos=1)
+        print(f"✔ verbunden mit {self.args.host}:{self.args.port}, höre auf {self.thema_alarm}")
+        self.status_senden()
+
+    def on_disconnect(self, client, userdata, flags, reason_code, properties):
+        print(f"… Verbindung getrennt ({reason_code}), verbinde neu")
+
+    def on_message(self, client, userdata, msg):
+        n = nachricht_pruefen(msg.payload)
+        if n is None:
+            print("⚠ ungültige Nachricht verworfen:", msg.payload[:80])
+            return
+        if self.doppelt.schon_bekannt(n["msg_id"]):
+            print(f"· {n['msg_id']} schon bekannt, ignoriert")
+            return
+        alarm = "!!! ALARM !!!" if n["prio"] == "hoch" else "Neue Nachricht"
+        print("\n" + "=" * 48)
+        print(f" 📳  {alarm}   [{n['msg_id']}]")
+        print(f"     {n['text']}")
+        print("=" * 48)
+        if self.args.keine_quittung:
+            return
+        if self.args.manuell:
+            self.offen.put(n)
+            print("   Enter drücken zum Quittieren")
+        else:
+            threading.Timer(self.args.auto, self.quittieren, args=(n,)).start()
+
+    def quittieren(self, n: dict) -> None:
+        nutzlast = json.dumps({"msg_id": n["msg_id"], "via": "sim", "acked_at": jetzt()})
+        self.c.publish(self.thema_ack, nutzlast, qos=1)
+        print(f"   ✔ quittiert {n['msg_id']}")
+
+    def status_senden(self) -> None:
+        self.akku = max(0.0, self.akku - 0.5)
+        status = {"battery_v": round(3.3 + 0.9 * self.akku / 100, 2), "battery_pct": int(self.akku),
+                  "rssi": -85, "lte": False, "fw": FW}
+        self.c.publish(self.thema_status, json.dumps(status), qos=0, retain=True)
+
+    # ---------------- Ablauf
+    def run(self) -> None:
+        self.c.connect_async(self.args.host, self.args.port, keepalive=60)
+        self.c.loop_start()
+        naechster_status = time.monotonic() + self.args.status
+        try:
+            while True:
+                if self.args.manuell:
+                    sys.stdin.readline()
+                    try:
+                        self.quittieren(self.offen.get_nowait())
+                    except queue.Empty:
+                        print("   (nichts zu quittieren)")
+                else:
+                    time.sleep(1)
+                if time.monotonic() >= naechster_status:
+                    self.status_senden()
+                    naechster_status = time.monotonic() + self.args.status
+        except KeyboardInterrupt:
+            print("\nBeendet.")
+        finally:
+            self.c.loop_stop()
+            self.c.disconnect()
+
+
+def argumente(argv=None):
+    p = argparse.ArgumentParser(description="Pager-Simulator (MQTT)")
+    p.add_argument("--id", default="p01", help="Pager-ID (Standard: p01)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=1883)
+    p.add_argument("--user")
+    p.add_argument("--password")
+    p.add_argument("--ca", help="CA-Zertifikat für TLS")
+    p.add_argument("--auto", type=float, default=3.0, help="automatisch quittieren nach Sekunden")
+    p.add_argument("--manuell", action="store_true", help="mit Enter quittieren")
+    p.add_argument("--keine-quittung", action="store_true")
+    p.add_argument("--status", type=float, default=60.0, help="Status alle n Sekunden")
+    return p.parse_args(argv)
+
+
+if __name__ == "__main__":
+    Simulator(argumente()).run()

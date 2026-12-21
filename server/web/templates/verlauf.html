@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block titel %}Verlauf – Pager{% endblock %}
+{% block inhalt %}
+<h1>Verlauf</h1>
+<p><a href="{{ url_for('verlauf') }}">Aktualisieren</a></p>
+{% include "_tabelle.html" with context %}
+{% endblock %}

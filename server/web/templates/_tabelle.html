@@ -1,0 +1,18 @@
+{% set liste = letzte if letzte is defined else zeilen %}
+{% if liste %}
+<table>
+  <thead><tr><th>Zeit</th><th>An</th><th>Text</th><th>Status</th></tr></thead>
+  <tbody>
+  {% for n in liste %}
+    <tr>
+      <td>{{ n.gesendet[11:16] }}<br><small>{{ n.gesendet[8:10] }}.{{ n.gesendet[5:7] }}.</small></td>
+      <td>{{ n.geraet }}{% if n.prio == 'hoch' %} <span class="hoch">!</span>{% endif %}</td>
+      <td>{{ n.text }}<br><small>{{ n.msg_id }} · {{ n.absender }}</small></td>
+      <td>{% if n.quittiert %}<span class="ok">✔ quittiert</span><br><small>{{ n.quittiert[11:16] }} · {{ n.via }}</small>{% else %}<span class="offen">gesendet</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>Noch keine Nachrichten.</p>
+{% endif %}

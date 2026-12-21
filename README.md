@@ -14,6 +14,8 @@ Der Pager vibriert, blinkt, zeigt die Nachricht auf einem OLED an und wird per T
 > - [`docs/ANLEITUNG_LILYGO.md`](docs/ANLEITUNG_LILYGO.md) – LilyGO T-SIM7080G-S3 (ESP32-S3, Modem und PMU auf einer Platine)
 >
 > Vergleich und Entscheidungshilfe: [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md)
+>
+> **Ohne Hardware ausprobieren:** Website + Pager-Simulator auf dem eigenen PC, siehe [`docs/LOKAL_TESTEN.md`](docs/LOKAL_TESTEN.md)
 
 > **Hinweis:** Dies ist ein privates Lern- und Bastelprojekt. Es ersetzt **keinen** offiziellen Meldeempfänger (z. B. für Feuerwehr oder Rettungsdienst) und darf für keine sicherheitskritische Alarmierung verwendet werden.
 
@@ -586,6 +588,8 @@ stateDiagram-v2
 | Verlauf | gesendete Nachrichten mit Status: gesendet / zugestellt / quittiert |
 | Geräte | letzter Status jedes Pagers (Akku, Signal, zuletzt gesehen) |
 
+Umgesetzt in `server/web/app.py` (Flask, SQLite, CSRF-Schutz, Passwörter als Hash). Lokal ausprobieren: [`docs/LOKAL_TESTEN.md`](docs/LOKAL_TESTEN.md).
+
 Das Backend ist selbst ein MQTT-Client: Es sendet auf `pager/<id>/alarm` und hört auf `pager/+/ack` und `pager/+/status`, um die Datenbank zu aktualisieren.
 
 **Erreichbarkeit aus dem Internet:**
@@ -992,11 +996,12 @@ pager/
 ├── README.md
 ├── .gitignore                 # secrets.h, .env, Schlüssel, passwd
 ├── .github/workflows/
-│   └── build.yml              # baut bei jedem Push beide Firmware-Varianten
+│   └── build.yml              # baut beide Firmware-Varianten, testet Website und Simulator
 ├── docs/
 │   ├── ANLEITUNG.md           # Variantenvergleich, Entscheidungshilfe
 │   ├── ANLEITUNG_C3.md        # Bauanleitung Variante Einzelbauteile
 │   ├── ANLEITUNG_LILYGO.md    # Bauanleitung Variante LilyGO
+│   ├── LOKAL_TESTEN.md        # Website + Simulator auf dem PC
 │   ├── Pager_Einkaufsliste.xlsx
 │   └── bilder/                # Schaltbilder (SVG)
 ├── firmware/                  # ESP32, PlatformIO
@@ -1013,13 +1018,17 @@ pager/
 │       └── radio.cpp          # SX1278 (Gerüst)
 ├── server/                    # Raspberry Pi 4
 │   ├── mosquitto/
-│   │   ├── mosquitto.conf
+│   │   ├── mosquitto.conf     # Betrieb: TLS + Login
+│   │   ├── lokal.conf         # nur lokaler Test
 │   │   └── acl.example
-│   ├── web/                   # Website (folgt)
+│   ├── web/                   # Website: app.py, templates/, static/, tests/
 │   └── wireguard/
 │       └── wg0.example.conf
-└── sender/
-    └── sender.py              # Funksendeeinheit (MQTT fertig, Funk-Ansteuerung offen)
+├── sender/
+│   └── sender.py              # Funksendeeinheit (MQTT fertig, Funk-Ansteuerung offen)
+└── tools/
+    └── simulator/
+        └── pager_sim.py       # simulierter Pager zum Testen ohne Hardware
 ```
 
 ---

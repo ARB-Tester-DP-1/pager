@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block titel %}Geräte – Pager{% endblock %}
+{% block inhalt %}
+<h1>Geräte</h1>
+<table>
+  <thead><tr><th>Gerät</th><th>Akku</th><th>Signal</th><th>LTE</th><th>Firmware</th><th>Zuletzt gesehen</th></tr></thead>
+  <tbody>
+  {% for g in zeilen %}
+    <tr>
+      <td>{{ g.id }}</td>
+      <td>{% if g.battery_pct is defined %}{{ g.battery_pct }} %<br><small>{{ g.battery_v }} V</small>{% else %}–{% endif %}</td>
+      <td>{{ g.rssi ~ ' dBm' if g.rssi is defined else '–' }}</td>
+      <td>{% if g.lte is defined %}{{ 'ja' if g.lte else 'nein' }}{% else %}–{% endif %}</td>
+      <td>{{ g.fw if g.fw is defined else '–' }}</td>
+      <td>{{ g.zuletzt[8:10] ~ '.' ~ g.zuletzt[5:7] ~ '. ' ~ g.zuletzt[11:16] if g.zuletzt else 'nie' }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

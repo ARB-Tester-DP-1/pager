@@ -21,3 +21,6 @@ Thumbs.db
 
 # Office-Sperrdateien
 ~$*
+
+# Datenbank der Website
+*.db

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block inhalt %}
+<h1>Nachricht senden</h1>
+<form method="post" action="{{ url_for('senden') }}" class="karte">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <label>An
+    <select name="geraet">
+      {% for g in geraete %}<option value="{{ g.id }}">{{ g.id }}{% if g.bezeichnung %} – {{ g.bezeichnung }}{% endif %}</option>{% endfor %}
+    </select>
+  </label>
+  <fieldset>
+    <legend>Priorität</legend>
+    <label class="inline"><input type="radio" name="prio" value="normal" checked> normal</label>
+    <label class="inline"><input type="radio" name="prio" value="hoch"> hoch</label>
+  </fieldset>
+  <label>Text <small>(max. {{ max_text }} Zeichen)</small>
+    <textarea name="text" maxlength="{{ max_text }}" rows="4" required></textarea>
+  </label>
+  <button>Senden</button>
+</form>
+
+<h2>Zuletzt gesendet</h2>
+{% include "_tabelle.html" with context %}
+{% endblock %}
