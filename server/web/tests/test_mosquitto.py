@@ -4,6 +4,7 @@ Die übrigen Tests nutzen einen Ersatz für MQTT und können Fehler im Zusammens
 (Sperren, Threads, Warteschlange) nicht finden. Ohne Mosquitto werden diese Tests
 übersprungen; in CI ist PAGER_MOSQUITTO_PFLICHT=1 gesetzt, dann schlagen sie stattdessen fehl.
 """
+import json
 import os
 import re
 import shutil
@@ -599,3 +600,79 @@ def test_f3_nachsenden_ueberlebt_gesperrte_datenbank(tmp_path, broker, monkeypat
         assert len(aufrufe) >= 2
     finally:
         bruecke.stoppen()
+
+
+# --------------------------------------------------------------------------- G3, G4: Wiederholungen der Reihe nach
+def _bruecke_mit_sperre(tmp_path, monkeypatch, fehlschlaege):
+    """Brücke ohne Broker; verarbeite_eingang wirft die ersten `fehlschlaege` Male
+    „database is locked“, Wartezeiten sind auf Millisekunden verkürzt."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    echt = pager_app.verarbeite_eingang
+    zaehler = [0]
+
+    def gesperrt(*a, **k):
+        zaehler[0] += 1
+        if zaehler[0] <= fehlschlaege:
+            raise pager_app.sqlite3.OperationalError("database is locked")
+        return echt(*a, **k)
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", gesperrt)
+    monkeypatch.setattr(pager_app, "_wartezeit", lambda versuch: 0.05)
+    return db, pager_app.MqttBruecke(db), zaehler
+
+
+def _status(db):
+    with pager_app.db_verbinden(db) as con:
+        z = con.execute("SELECT status_json, zuletzt FROM geraete WHERE id = 'p01'").fetchone()
+    return (json.loads(z["status_json"]) if z["status_json"] else {}), z["zuletzt"]
+
+
+def _nachricht(thema, daten, retain=0):
+    return types.SimpleNamespace(topic=thema, payload=json.dumps(daten).encode(), retain=retain)
+
+
+def test_g3_wiederholter_alter_status_ueberschreibt_den_neuen_nicht(tmp_path, monkeypatch):
+    db, bruecke, _ = _bruecke_mit_sperre(tmp_path, monkeypatch, fehlschlaege=1)
+    zeiten = iter(["2026-12-22T00:00:01+01:00", "2026-12-22T00:00:02+01:00"]
+                  + [f"2026-12-22T00:05:{i:02d}+01:00" for i in range(60)])
+    monkeypatch.setattr(pager_app, "jetzt", lambda: next(zeiten))
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 80}))   # scheitert
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 15}))
+    assert _warte_auf(lambda: _status(db)[0].get("battery_pct") == 15, 5)
+    time.sleep(0.3)                                       # eine späte Wiederholung dürfte jetzt kommen
+    status, zuletzt = _status(db)
+    assert status["battery_pct"] == 15, "alter Status hat den neuen überschrieben"
+    assert zuletzt == "2026-12-22T00:00:02+01:00", "Zeit des Speicherns statt des Empfangs"
+
+
+def test_g3_wiederholung_behaelt_retained(tmp_path, monkeypatch):
+    db, bruecke, _ = _bruecke_mit_sperre(tmp_path, monkeypatch, fehlschlaege=1)
+    with pager_app.db_verbinden(db) as con:
+        con.execute("UPDATE geraete SET zuletzt = '2026-12-01T10:00:00+01:00' WHERE id = 'p01'")
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 40}, retain=1))
+    assert _warte_auf(lambda: _status(db)[0].get("battery_pct") == 40, 5)
+    assert _status(db)[1] == "2026-12-01T10:00:00+01:00"
+
+
+def test_g3_quittung_mit_empfangszeit(tmp_path, monkeypatch):
+    db, bruecke, _ = _bruecke_mit_sperre(tmp_path, monkeypatch, fehlschlaege=3)
+    msg_id, _ = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+    t0 = time.monotonic()        # Uhr, die je 50 ms eine „Sekunde“ weiterzählt
+    monkeypatch.setattr(pager_app, "jetzt",
+                        lambda: f"2026-12-22T00:00:{int((time.monotonic() - t0) * 20):02d}+01:00")
+    bruecke._on_message(None, None, _nachricht("pager/p01/ack", {"msg_id": msg_id, "via": "wlan"}))
+    assert _warte_auf(lambda: pager_app.db_verbinden(db).execute(
+        "SELECT quittiert FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0], 5), \
+        "nach 3 Fehlschlägen nicht gespeichert"
+    assert pager_app.db_verbinden(db).execute(
+        "SELECT quittiert FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0] == "2026-12-22T00:00:00+01:00"
+
+
+def test_g4_viele_fehler_ein_thread(tmp_path, monkeypatch):
+    db, bruecke, _ = _bruecke_mit_sperre(tmp_path, monkeypatch, fehlschlaege=10 ** 9)
+    monkeypatch.setattr(pager_app, "_wartezeit", lambda versuch: 30)   # Wiederholung hängt fest
+    vorher = threading.active_count()
+    for i in range(500):
+        bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": i % 100}))
+    time.sleep(0.2)
+    assert threading.active_count() - vorher <= 1, threading.active_count() - vorher
