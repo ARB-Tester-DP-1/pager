@@ -2,7 +2,7 @@
 // Wandelt UTF-8-Umlaute in den eingebauten CP437-Zeichensatz um und bricht Text um.
 //
 // Aufbau einer Meldung (wie beim s.QUAD-Pager der Feuerwehr):
-//   Zeile 0:    Kopfzeile, invertiert: "21:05 21.12.     !  ▲▼"
+//   Zeile 0:    Kopfzeile, invertiert: "21:05 21.12.   x !  ▲▼" (x = lautlos)
 //   Zeile 1–7:  Text, 21 Zeichen je Zeile, Umbruch an Leerzeichen, \n = neue Zeile
 //   Längere Texte werden seitenweise geblättert (7 Zeilen pro Seite).
 // Website-Vorschau (templates/senden.html) und Simulator (pager_sim.py) nutzen dieselben Regeln.
@@ -23,6 +23,7 @@ static int meldAnzahl = 0;
 static int meldSeite = 0;
 static String meldKopf;   // "21:05 21.12."
 static bool meldHoch = false;
+static bool lautlos = false;  // zeigt ein durchgestrichenes Notensymbol in der Kopfzeile
 
 // UTF-8 → CP437 für ä ö ü Ä Ö Ü ß, unbekannte Zeichen werden zu '?'
 static String toCp437(const char* in) {
@@ -109,6 +110,7 @@ static void meldungZeichnen() {
   oled.setTextColor(SSD1306_BLACK);
   oled.setCursor(0, 0);
   oled.print(meldKopf);
+  if (lautlos) { oled.setCursor(15 * 6, 0); oled.print('x'); }
   if (meldHoch) { oled.setCursor(17 * 6, 0); oled.print('!'); }
   if (meldSeite > 0) { oled.setCursor(19 * 6, 0); oled.print((char)0x1E); }                 // ▲
   if (meldSeite < displaySeiten() - 1) { oled.setCursor(20 * 6, 0); oled.print((char)0x1F); }  // ▼
@@ -128,6 +130,12 @@ static String kopfAus(const char* iso) {
   String t = iso ? iso : "";
   if (t.length() < 16 || t[10] != 'T') return "--:--";
   return t.substring(11, 16) + " " + t.substring(8, 10) + "." + t.substring(5, 7) + ".";
+}
+
+// Lautlos-Anzeige setzen; zeichnet die Meldung neu, falls eine angezeigt wird
+void displaySetLautlos(bool l) {
+  lautlos = l;
+  if (meldAnzahl) meldungZeichnen();
 }
 
 // Neue Meldung anzeigen, beginnt auf Seite 1

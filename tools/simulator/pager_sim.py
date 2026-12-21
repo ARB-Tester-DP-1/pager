@@ -27,7 +27,7 @@ import time
 
 import paho.mqtt.client as mqtt
 
-FW = "sim-0.3.0"
+FW = "sim-0.4.0"
 DISPLAY_BREITE, DISPLAY_ZEILEN = 21, 8   # OLED 128×64, Textgröße 1
 TEXTZEILEN = DISPLAY_ZEILEN - 1          # Zeile 0 ist die Kopfzeile
 HOCH, RUNTER = "▲", "▼"
@@ -48,6 +48,25 @@ def display_zeilen(text: str) -> list[str]:
             zeilen.append(absatz[:n])
             absatz = absatz[n:].strip()
     return zeilen
+
+
+def ton_zu_zeit(hoch: bool, t_ms: int) -> int:
+    """Wie tonZuZeit() in firmware/include/toene.h: Frequenz in Hz oder 0."""
+    if hoch:
+        p = t_ms % 3000
+        if p >= 2000:
+            return 0
+        return 4000 if (p // 150) % 2 == 0 else 3200
+    p = t_ms % 5000
+    if p >= 600:
+        return 0
+    return 4000 if (p // 100) % 2 == 0 else 0
+
+
+def ton_text(hoch: bool, lautlos: bool = False) -> str:
+    if lautlos:
+        return "🔇 lautlos (nur Vibration)"
+    return "🔊 Wechselton 4000/3200 Hz, 2 s an, 1 s Pause" if hoch else "🔔 3× kurzer Piep alle 5 s"
 
 
 def kopf_aus(zeit_iso: str) -> str:
@@ -165,6 +184,7 @@ class Simulator:
         print("\n" + "=" * 48)
         print(f" 📳  {alarm}   [{n['msg_id']}]")
         print(display_kasten(n["text"], n.get("time", ""), n["prio"] == "hoch"))
+        print("   " + ton_text(n["prio"] == "hoch", self.args.lautlos))
         print("=" * 48)
         if self.args.keine_quittung:
             return
@@ -232,6 +252,7 @@ def argumente(argv=None):
     p.add_argument("--auto", type=float, default=3.0, help="automatisch quittieren nach Sekunden")
     p.add_argument("--manuell", action="store_true", help="mit Enter quittieren")
     p.add_argument("--keine-quittung", action="store_true")
+    p.add_argument("--lautlos", action="store_true", help="Piepser aus, nur Vibration")
     p.add_argument("--status", type=float, default=60.0, help="Status alle n Sekunden")
     return p.parse_args(argv)
 

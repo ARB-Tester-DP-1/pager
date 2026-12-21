@@ -165,6 +165,8 @@ Im Zweifel: **Multimeter auf Ω** und messen. Das ist sicherer als Farben lesen.
 | 1 | LED rot 5 mm |
 | 1 | Widerstand 220 Ω |
 | 2 | Taster 6 × 6 mm |
+| 1 | Piezo-Schallwandler 4 kHz (passiv) |
+| 1 | Widerstand 100 Ω |
 | 1 | Steckbrett, Jumper-Kabel, USB-Kabel |
 | 1 | Raspberry Pi 4 (für den Broker) |
 
@@ -402,6 +404,35 @@ void loop() {
 | Motor läuft nie | Transistor falsch herum, Widerstand nicht an B, Motor-Minus nicht an C |
 | ESP32 startet neu, sobald der Motor anläuft | Diode fehlt oder falsch herum, schwaches USB-Kabel |
 | Diode wird heiß | **Sofort ausstecken!** Diode ist falsch herum und schließt 3,3 V kurz. |
+
+---
+
+### Schritt 1.6b – Piepser
+
+**Warum?** Ein Melder muss man auch hören, wenn er in der Jacke steckt. Der Piepser ergänzt Vibration und LED.
+
+1. Den Piezo-Schallwandler ins Steckbrett stecken. Er hat zwei Beine im Abstand von 7,6 mm; die Polung ist auf dem Gehäuse markiert (+).
+2. **GPIO10** → **100 Ω** → Piezo **+**.
+3. Piezo **−** → **GND**-Schiene.
+4. Testsketch (einmalig hochladen):
+
+   ```cpp
+   void setup() {
+     ledcSetup(0, 4000, 8);
+     ledcAttachPin(10, 0);
+   }
+   void loop() {
+     ledcWriteTone(0, 4000); delay(150);
+     ledcWriteTone(0, 3200); delay(150);
+   }
+   ```
+
+5. Es sollte ein Wechselton zu hören sein. Danach wieder die Pager-Firmware hochladen.
+
+| Problem | Ursache |
+|---|---|
+| kein Ton | falscher Pin, Piezo nicht an GND, aktiver statt passiver Summer (ein aktiver piept nur bei Dauerstrom und nur in seiner eigenen Tonhöhe) |
+| sehr leise | Frequenz weit weg von 4 kHz, Gehäuse des Wandlers abgedeckt |
 
 ---
 

@@ -53,11 +53,29 @@ I_LED = (3,3 V − 2,0 V) / 220 Ω ≈ 6 mA   (rote LED, Flussspannung ca. 2 V)
 | kurzer Blitz alle 10 s | ungelesene Nachricht |
 | aus | nichts Neues |
 
+### Piepser (passiver Piezo-Schallwandler, 4 kHz)
+Akustischer Alarm, wie bei einem echten Melder. Verwendet wird ein **passiver** Schallwandler (EKULIT RMP-14P/HT, reichelt SUMMER EPM 121): Er hat keine eigene Elektronik, der ESP32 erzeugt die Töne selbst mit der PWM (LEDC). So sind verschiedene Tonmuster möglich.
+
+```
+GPIO10 ──[100 Ω]── Piezo + ── Piezo − ── GND
+```
+
+- Der Wandler braucht laut Datenblatt höchstens 5 mA, er darf deshalb direkt am GPIO hängen. Der 100-Ω-Widerstand begrenzt die Umladeströme der Piezoscheibe.
+- Am lautesten ist er nahe seiner Resonanz von ca. 4 kHz. Die 85 dB aus dem Datenblatt gelten für 10 cm Abstand und höhere Spannungen, an 3,3 V ist er leiser. Wird es zu leise, später auf zwei gegenphasig angesteuerte Pins umbauen (doppelte Spannung, ca. +6 dB).
+
+| Priorität | Ton |
+|---|---|
+| hoch | Wechselton 4000/3200 Hz (je 150 ms) für 2 s, dann 1 s Pause |
+| normal | drei kurze Pieptöne alle 5 s |
+| lautlos | kein Ton, nur Vibration und LED; in der Kopfzeile steht ein `x` |
+
+Die Tonmuster stehen in `firmware/include/toene.h`. Lautlos wird mit Taster 2 lang umgeschaltet und bleibt nach einem Neustart erhalten.
+
 ### Taster (2 Stück, 6 × 6 mm)
 | Taster | Kurz drücken | Lang drücken (1 s) |
 |---|---|---|
 | 1 | Alarm stoppen und quittieren | Display ein/aus |
-| 2 | nächste Seite der Meldung (später: nach der letzten Seite die vorige Meldung) | Statusseite (Akku, Signal, Verbindung), geplant |
+| 2 | nächste Seite der Meldung (später: nach der letzten Seite die vorige Meldung) | lautlos ein/aus (kurzer Piep beim Einschalten des Tons) |
 
 Beide schalten gegen GND. Der **interne Pull-up** des ESP32 hält den Pin im Ruhezustand auf HIGH, gedrückt wird er LOW. Entprellung in der Software (ca. 30 ms). Taster 1 dient auch als Weckquelle aus dem Schlaf.
 
@@ -188,6 +206,7 @@ Halbiert die Akkuspannung: 4,2 V → 2,1 V. Der Teiler zieht dauerhaft ca. 21 µ
 | LED | GPIO7 | 220 Ω → LED |
 | Taster 1 | GPIO1 | Taster → GND |
 | Taster 2 | GPIO3 | Taster → GND |
+| Piepser | GPIO10 | 100 Ω → Piezo → GND |
 | Akkuspannung | GPIO0 | Spannungsteiler (ab Phase 2) |
 | 3,3 V | 3V3 | OLED, INA219, Motor + |
 | Masse | GND | alle GND |

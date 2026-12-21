@@ -22,7 +22,8 @@
 #define PIN_MOTOR         1
 #define PIN_LED           2
 #define PIN_TASTER1       16   // Quittieren
-#define PIN_TASTER2       17   // Display / Blättern
+#define PIN_TASTER2       17   // Blättern / lautlos
+#define PIN_PIEPSER       18   // Piezo über 100 Ω; laut LilyGO-Repository Kamera-RESET, ohne Kamera frei
 #define PIN_AKKU          -1   // Akkuspannung liefert die PMU
 
 #define PIN_PMU_SDA       15   // PMU auf zweitem I2C-Bus „Wire1“
@@ -55,5 +56,6 @@
 #define PIN_LED           7
 #define PIN_TASTER1       1
 #define PIN_TASTER2       3
+#define PIN_PIEPSER       10   // Piezo über 100 Ω, einziger freier unkritischer Pin des C3
 #define PIN_AKKU          0    // Spannungsteiler 100k/100k (ab Phase 2)
 #endif
