@@ -524,10 +524,10 @@ sequenceDiagram
 | 1 | LiPo 3,7 V 1000 mAh mit Schutzschaltung |
 | 1 | Ladeplatine TP4056 USB-C (mit Ausgang) |
 | 1 | INA219-Modul |
-| 1 | LDO **MCP1700-3302** (TO-92) oder **HT7333** — *noch nicht auf der Einkaufsliste* |
-| 2 | Keramikkondensator 1 µF (für den LDO) — *noch nicht auf der Liste* |
-| 2 | Widerstand 100 kΩ, 1 × Kondensator 100 nF — *noch nicht auf der Liste* |
-| 1 | Schiebeschalter — *noch nicht auf der Liste* |
+| 1 | LDO **MCP1700-3302E** (TO-92) |
+| 2 | Keramikkondensator 1 µF (für den LDO) |
+| 2 | Widerstand 100 kΩ, 1 × Kondensator 100 nF |
+| 1 | Schiebeschalter |
 
 **Aufbau der Stromversorgung:**
 
