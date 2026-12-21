@@ -2,7 +2,7 @@
 """Funksendeeinheit.
 
 Abonniert Nachrichten vom Broker und gibt sie an das Funkmodul weiter.
-Siehe README Abschnitte 6.3, 8 und 12 sowie docs/ANLEITUNG_C3.md, Phase 4.
+Siehe docs/wiki/Funk-433-MHz.md, docs/wiki/Rechtliches.md und docs/ANLEITUNG_C3.md, Phase 4.
 
 Konfiguration über Umgebungsvariablen (z. B. in /etc/pager/sender.env).
 """
@@ -21,7 +21,7 @@ USER = os.getenv("MQTT_USER", "sender")
 PASSWORD = os.getenv("MQTT_PASSWORD", "")
 CA_CERT = os.getenv("MQTT_CA", "/etc/pager/ca.crt")
 
-MAX_TEXT_BYTES = 64          # Funk-Nutzlast laut README 8.2
+MAX_TEXT_BYTES = 64          # Funk-Nutzlast, siehe docs/wiki/Funk-433-MHz.md
 AIRTIME_S = 2.5              # geschätzte Sendedauer pro Nachricht (Präambel + Daten)
 DUTY_CYCLE = 0.10            # max. 10 % pro Stunde (433,05–434,79 MHz)
 

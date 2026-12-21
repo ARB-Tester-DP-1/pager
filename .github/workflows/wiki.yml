@@ -1,0 +1,54 @@
+name: Wiki
+
+# Überträgt docs/wiki/ ins GitHub-Wiki des Repositorys.
+# Voraussetzung (einmalig): Im Repository unter „Wiki“ die erste Seite von Hand
+# anlegen, damit GitHub das Wiki-Repository erzeugt. Danach wird sie überschrieben.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/wiki/**"
+      - ".github/scripts/wiki_sync.py"
+      - ".github/workflows/wiki.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  wiki:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wiki auschecken
+        env:
+          TOKEN: ${{ secrets.WIKI_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          if ! git clone "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.wiki.git" wiki; then
+            echo "::warning::Wiki noch nicht angelegt. Im Repository unter 'Wiki' einmal 'Create the first page' speichern, dann diesen Workflow erneut starten."
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Seiten übertragen
+        if: env.SKIP != '1'
+        run: python .github/scripts/wiki_sync.py docs/wiki wiki
+
+      - name: Veröffentlichen
+        if: env.SKIP != '1'
+        working-directory: wiki
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Keine Änderungen."
+          else
+            git commit -m "Wiki aus docs/wiki aktualisiert (${GITHUB_SHA::7})"
+            git push
+          fi

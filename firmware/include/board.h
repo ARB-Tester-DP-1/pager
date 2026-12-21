@@ -46,7 +46,7 @@
 #else
 // ---------------------------------------------------------------------------
 // ESP32-C3-DevKitM-1 (Variante „Einzelbauteile“, Phase 1–2)
-// Ab Phase 3 Wechsel auf ESP32-S3 + Waveshare-SIM7080G, siehe README 4.3
+// Ab Phase 3 Wechsel auf ESP32-S3 + Waveshare-SIM7080G, siehe docs/wiki/Hardware-C3.md
 // ---------------------------------------------------------------------------
 #define BOARD_NAME        "ESP32-C3-DevKitM-1"
 #define PIN_SDA           4

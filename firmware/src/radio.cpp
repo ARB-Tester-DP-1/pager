@@ -1,5 +1,5 @@
 // 433 MHz: SX1278 über SPI, nur Empfang (Phase 4)
-// TODO: RadioLib, Doppelerkennung über msg_id, siehe README Abschnitt 6.1
+// TODO: RadioLib, Doppelerkennung über msg_id, siehe docs/wiki/Funk-433-MHz.md
 #include <Arduino.h>
 
 bool radioInit() {

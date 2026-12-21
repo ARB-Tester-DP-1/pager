@@ -1,5 +1,5 @@
 // Mobilfunk: SIM7080G über UART, MQTT über TLS (Phase 3)
-// TODO: TinyGSM + PubSubClient, eDRX einstellen, siehe README Abschnitt 6.1
+// TODO: TinyGSM + PubSubClient, eDRX einstellen, siehe docs/wiki/Firmware.md
 #include <Arduino.h>
 
 bool lteInit() {

@@ -13,7 +13,7 @@ Diese Anleitung führt Schritt für Schritt vom leeren Tisch bis zum fertigen Pa
 | **✅ Prüfen** | Woran man erkennt, dass der Schritt geklappt hat |
 | **Typische Fehler** | Was meistens schiefgeht |
 
-Den technischen Hintergrund (Systemaufbau, Strombudget, Funkrecht) erklärt die [README](../README.md). Diese Anleitung verweist dorthin, statt alles zu wiederholen.
+Den technischen Hintergrund (Systemaufbau, Strombudget, Funkrecht) erklärt das [Wiki](wiki/Home.md). Diese Anleitung verweist dorthin, statt alles zu wiederholen.
 
 > **Stand:** Phase 1 ist als Code im Repository vorhanden, aber noch nicht auf echter Hardware getestet. Ab Phase 3 hängen einige Details von der Hardware-Entscheidung ab (siehe [Entscheidung vor Phase 3](#entscheidung-vor-phase-3)). Wo etwas noch geprüft werden muss, steht es dabei.
 
@@ -76,7 +76,7 @@ flowchart LR
 - Laden nur auf nicht brennbarer Unterlage und nicht unbeaufsichtigt.
 - Kabel einzeln abisolieren, nie Plus und Minus gleichzeitig mit der Zange anfassen.
 
-**Funk (Phase 4):** Nur im erlaubten Bereich senden (siehe [README Abschnitt 12](../README.md#12-rechtliches-zum-funk)). Das SX1278 nie ohne Antenne senden lassen.
+**Funk (Phase 4):** Nur im erlaubten Bereich senden (siehe [Wiki: Rechtliches](wiki/Rechtliches.md)). Das SX1278 nie ohne Antenne senden lassen.
 
 **Elektrostatik:** Vor dem Anfassen der Platinen kurz einen Heizkörper oder ein geerdetes Metallteil berühren.
 
@@ -1065,9 +1065,9 @@ sudo systemctl enable --now pager-web
 
 **Ziel:** Nachrichten kommen auch ohne Mobilfunk an, solange der Pager in Reichweite der Funksendeeinheit ist.
 
-**Material:** 2 × SX1278, 2 × 433-MHz-Antenne, bei Variante B (siehe README 2.1) Pi Zero 2 W mit SD-Karte und Netzteil.
+**Material:** 2 × SX1278, 2 × 433-MHz-Antenne, bei Variante B (siehe [Wiki: Standort der Funksendeeinheit](wiki/Architektur.md#standort-der-funksendeeinheit)) Pi Zero 2 W mit SD-Karte und Netzteil.
 
-> **Vorher lesen:** [README Abschnitt 8](../README.md#8-funkweg-im-detail) (Protokoll, Funkpaket, Taktung) und [Abschnitt 12](../README.md#12-rechtliches-zum-funk) (erlaubte Leistung und Sendezeit).
+> **Vorher lesen:** [Wiki: Funkweg 433 MHz](wiki/Funk-433-MHz.md) (Protokoll, Funkpaket, Taktung) und [Wiki: Rechtliches](wiki/Rechtliches.md) (erlaubte Leistung und Sendezeit).
 
 ---
 
@@ -1216,7 +1216,7 @@ void funkPruefen() {
 
 ### Schritt 5.1 – Von Steckbrett auf Lochraster
 
-1. Schaltplan (README Abschnitt 4) auf Kästchenpapier oder in **KiCad** übertragen.
+1. Schaltplan ([Wiki: Hardware C3](wiki/Hardware-C3.md#schaltungen)) auf Kästchenpapier oder in **KiCad** übertragen.
 2. Bauteile so anordnen, dass kurze Leitungen entstehen: Motor-Treiber nah am Motor, Kondensatoren nah am LDO und Modem.
 3. Löten, danach **jede Verbindung mit dem Durchgangsprüfer** gegen den Plan abhaken.
 4. Vor dem ersten Einschalten: 3V3 gegen GND und Akku+ gegen GND auf Kurzschluss prüfen.

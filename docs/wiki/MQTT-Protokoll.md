@@ -1,0 +1,87 @@
+# MQTT-Protokoll
+
+Themen, Nachrichtenformate und Zustellregeln zwischen Website, Pager und Funksender. Diese Seite ist die verbindliche Schnittstellenbeschreibung.
+
+
+| Thema | Richtung | QoS | Retain | Inhalt |
+|---|---|---|---|---|
+| `pager/<id>/alarm` | Server → Pager, Sender | 1 | nein | neue Nachricht |
+| `pager/<id>/ack` | Pager → Server | 1 | nein | Quittung |
+| `pager/<id>/status` | Pager → Server | 0 | ja | Akku, Signal, Weg |
+| `sender/status` | Sender → Server | 0 | ja | Status der Funksendeeinheit |
+
+**Nachricht** (`pager/p01/alarm`):
+
+```json
+{
+  "msg_id": "20261221-0001",
+  "time": "2026-12-21T02:40:00+01:00",
+  "prio": "hoch",
+  "text": "Testnachricht"
+}
+```
+
+**Quittung** (`pager/p01/ack`):
+
+```json
+{
+  "msg_id": "20261221-0001",
+  "via": "lte",
+  "received_at": "2026-12-21T02:40:05+01:00",
+  "acked_at": "2026-12-21T02:40:12+01:00"
+}
+```
+
+**Status** (`pager/p01/status`):
+
+```json
+{
+  "battery_v": 3.92,
+  "battery_pct": 78,
+  "rssi": -85,
+  "lte": true,
+  "fw": "0.1.0"
+}
+```
+
+**Begriffe:**
+- **QoS 1:** Der Broker wiederholt die Nachricht, bis der Empfänger den Empfang bestätigt. Doppelte Zustellung ist möglich, deshalb die Prüfung der `msg_id`.
+- **Persistente Sitzung** (`clean session = false`): Der Broker merkt sich Nachrichten für den Pager, solange dieser offline ist, und liefert sie nach.
+- **Retain:** Der Broker speichert die letzte Nachricht des Themas und gibt sie jedem neuen Abonnenten sofort. Sinnvoll für Status, nicht für Alarme.
+
+## Felder im Detail
+
+**Nachricht (`pager/<id>/alarm`)**
+
+| Feld | Typ | Pflicht | Bedeutung |
+|---|---|---|---|
+| `msg_id` | Text | ja | eindeutig, Format `JJJJMMTT-NNNN` (laufende Nummer pro Tag) |
+| `time` | ISO 8601 | nein | Sendezeit mit Zeitzone |
+| `prio` | `normal` \| `hoch` | nein, Standard `normal` | steuert Vibrationsmuster |
+| `text` | Text, UTF-8 | ja | max. 160 Zeichen (Website), über Funk max. 64 Byte |
+
+**Quittung (`pager/<id>/ack`)**
+
+| Feld | Typ | Pflicht | Bedeutung |
+|---|---|---|---|
+| `msg_id` | Text | ja | quittierte Nachricht |
+| `via` | `wlan` \| `lte` \| `funk` \| `sim` | ja | Empfangsweg (`sim` = Simulator) |
+| `received_at` | ISO 8601 | nein | Empfangszeit |
+| `acked_at` | ISO 8601 | nein | Zeit des Tastendrucks; fehlt sie, nimmt der Server die Eingangszeit |
+
+**Status (`pager/<id>/status`)**: `battery_v` (V), `battery_pct` (%), `rssi` (dBm), `lte` (bool), `fw` (Text). Weitere Felder werden ignoriert.
+
+## Regeln
+
+1. Empfänger **müssen** doppelte `msg_id` erkennen (QoS 1 und zwei Wege erzeugen Kopien).
+2. Ungültige Nachrichten (kein JSON, kein Objekt, keine `msg_id`) werden verworfen, nie mit Fehler beendet.
+3. Eine Quittung zählt nur einmal; spätere Quittungen derselben `msg_id` ändern nichts.
+4. Pager verbinden sich mit fester Client-ID (= Pager-ID) und `clean session = false`.
+5. Status wird mit `retain` gesendet, Alarme nie.
+
+## Ausprobieren
+
+```bash
+mosquitto_sub -h 127.0.0.1 -t 'pager/#' -v
+mosquitto_pub -h 127.0.0.1 -t pager/p01/alarm -q 1 -m '{"msg_id":"t1","prio":"hoch","text":"Test"}'
+```
