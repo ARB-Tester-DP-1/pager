@@ -12,7 +12,13 @@ Der zweite, vom Mobilfunknetz unabhängige Weg: Protokoll, Funkpaket, getakteter
 | Getakteter Empfang | einfach über CAD | aufwendiger |
 | Bezug zu echten Pagern | keiner | POCSAG ist das klassische Pager-Protokoll |
 
-**Vorschlag:** LoRa für den Anfang, weil Reichweite und Stromsparen wichtiger sind. POCSAG später als Experiment möglich, RadioLib unterstützt beides.
+**Entschieden: LoRa** (Issue [#4](https://github.com/ARB-Tester-DP-1/pager/issues/4)). Gründe:
+
+- Bei den erlaubten 10 mW bringt LoRa deutlich mehr Reichweite, weil der Empfänger viel schwächere Signale noch versteht.
+- Der sparsame getaktete Empfang (CAD) ist mit LoRa einfach, der Funkweg kostet im Pager nur ca. 0,09 mA.
+- Mit POCSAG hätten wir keinen Vorteil: Die Melder der Feuerwehr arbeiten auf BOS-Frequenzen. Dort dürfen wir nicht senden, und auf 433 MHz könnten sie unsere Meldungen nicht empfangen.
+
+POCSAG bleibt als späteres Experiment möglich, das SX1278 kann auch FSK und RadioLib unterstützt beides.
 
 **Vorgeschlagene LoRa-Einstellungen** (auf Sender und Pager identisch):
 

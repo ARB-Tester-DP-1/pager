@@ -72,7 +72,7 @@ Die Funksendeeinheit bekommt ihre Nachrichten vom Broker. Wie sie mit ihm verbun
 | B – entfernt | Pi Zero an einem anderen Ort, per WireGuard über das Internet verbunden | **nein**, VPN braucht Internet an beiden Orten | nur für größere Abdeckung |
 | C – Broker im Rechenzentrum | Mosquitto und Website auf einem gemieteten Server (VPS), Pi 4 und Pi Zero sind Clients | nein, aber Stromausfall zu Hause legt das System nicht lahm | später überlegen |
 
-**Entscheidung offen** (siehe [Roadmap](Roadmap.md)). Bei Variante A entfällt der zweite Pi und das VPN.
+**Entschieden: Variante A** (Issue [#3](https://github.com/ARB-Tester-DP-1/pager/issues/3)). Der Server steht zu Hause, das SX1278 hängt direkt an seinen GPIO-Pins. Damit entfallen der zweite Pi und das VPN, und der Funkweg funktioniert auch ohne Internet.
 
 ## Ablauf einer Nachricht
 

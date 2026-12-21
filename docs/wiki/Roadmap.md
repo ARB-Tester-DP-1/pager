@@ -50,8 +50,8 @@ Alle Aufgaben stehen als **Issues** im Repository, gruppiert in **Meilensteine**
 ## Entscheidungen
 
 - [ ] **Hardware-Variante:** C3 (Einzelbauteile) oder LilyGO (siehe [3.1](Hardware-LilyGO.md) und [`docs/ANLEITUNG.md`](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/ANLEITUNG.md)) – am besten **vor Phase 2** entscheiden
-- [ ] **Standort der Funksendeeinheit:** Variante A, B oder C (siehe [2.1](Architektur.md#standort-der-funksendeeinheit))
-- [ ] **Funkprotokoll:** LoRa (Vorschlag) oder POCSAG/FSK (siehe [8.1](Funk-433-MHz.md#protokoll))
+- [x] **Standort der Funksendeeinheit:** Variante A, Server mit Funksender zu Hause (siehe [Architektur](Architektur.md#standort-der-funksendeeinheit))
+- [x] **Funkprotokoll:** LoRa (siehe [Funk 433 MHz](Funk-433-MHz.md#protokoll))
 - [ ] **Server zu Hause oder VPS:** abhängig davon, ob der Anschluss eine öffentliche IPv4-Adresse hat
 
 ## Zu klären
