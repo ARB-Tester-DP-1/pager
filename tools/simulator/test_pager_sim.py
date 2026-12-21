@@ -42,11 +42,29 @@ def test_display_langes_wort_wird_hart_getrennt():
     assert ps.display_zeilen("y" * 30) == ["y" * 21, "y" * 9]
 
 
-def test_display_ueberlaenge_mit_markierung():
-    z = ps.display_zeilen("\n".join(f"Zeile {i}" for i in range(12)))
-    assert len(z) == ps.DISPLAY_ZEILEN and z[-1].endswith("»") and len(z[-1]) == ps.DISPLAY_BREITE
+def test_kopfzeile():
+    assert ps.kopf_aus("2026-12-21T21:05:00+01:00") == "21:05 21.12."
+    assert ps.kopf_aus("") == "--:--" and ps.kopf_aus("kaputt") == "--:--"
+
+
+def test_eine_seite_mit_prio():
+    (seite,) = ps.display_seiten(BEISPIEL, "2026-12-21T21:05:00+01:00", hoch=True)
+    assert seite[0] == "21:05 21.12.     !   " and len(seite[0]) == ps.DISPLAY_BREITE
+    assert seite[1] == "Gemeinde Musterstadt:" and len(seite) == 8
+
+
+def test_blaettern_ueber_mehrere_seiten():
+    seiten = ps.display_seiten("\n".join(f"Zeile {i}" for i in range(12)))
+    assert len(seiten) == 2
+    assert seiten[0][0][19:] == " ▼" and seiten[1][0][19:] == "▲ "
+    assert seiten[1][1:] == [f"Zeile {i}" for i in range(7, 12)]
+
+
+def test_leere_meldung_hat_eine_seite():
+    assert ps.display_seiten("") == [["--:--".ljust(21)]]
 
 
 def test_display_kasten():
-    k = ps.display_kasten("Hallo").splitlines()
-    assert k[1] == "| " + "Hallo".ljust(21) + " |" and len(k) == 3
+    k = ps.display_kasten("Hallo", "2026-12-21T21:05:00+01:00").splitlines()
+    assert k[1] == "▓ " + "21:05 21.12.".ljust(21) + " ▓"
+    assert k[2] == "| " + "Hallo".ljust(21) + " |" and len(k) == 4

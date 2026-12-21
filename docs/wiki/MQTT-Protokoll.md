@@ -39,9 +39,10 @@ Themen, Nachrichtenformate und Zustellregeln zwischen Website, Pager und Funksen
 }
 ```
 
-Auf dem Display (21 × 8 Zeichen):
+Auf dem Display (Kopfzeile invertiert, dann 7 Zeilen à 21 Zeichen; längere Meldungen werden mit Taster 2 geblättert, ▲▼ in der Kopfzeile zeigen weitere Seiten an):
 
 ```
+21:00 21.12.     !
 Gemeinde Musterstadt:
 B2 Brand 2
 Zimmerbrand

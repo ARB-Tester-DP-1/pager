@@ -19,6 +19,8 @@ int pmuAkkuProzent();
 // Funktionen aus display.cpp und alarm.cpp
 void displayInit(int sda, int scl);
 void displayText(const char* text);
+void displayMeldung(const char* text, const char* zeitIso, bool hoch);
+int displayWeiterblaettern();
 void displayOn();
 void displayOff();
 void alarmInit(int pinMotor, int pinLed);
@@ -27,22 +29,39 @@ void alarmStop();
 void alarmLoop();
 bool alarmActive();
 
-// ---------- Taster mit Entprellung und Flankenerkennung ----------
+// ---------- Taster mit Entprellung, kurzem und langem Druck ----------
+enum class Druck { Keiner, Kurz, Lang };
+
 struct Taster {
   int pin;
-  bool roh = HIGH, stabil = HIGH;
-  unsigned long seit = 0;
+  bool roh = HIGH, stabil = HIGH, langGemeldet = false;
+  unsigned long seit = 0, gedruecktSeit = 0;
+  static constexpr unsigned long LANG_MS = 1000;
   explicit Taster(int p) : pin(p) {}
   void begin() { pinMode(pin, INPUT_PULLUP); }
-  // true genau einmal pro Druck
-  bool gedrueckt() {
+
+  // true genau einmal pro Druck (beim Herunterdrücken), für Taster 1
+  bool gedrueckt() { return abfragen(false) == Druck::Kurz; }
+
+  // Kurz: beim Loslassen vor 1 s. Lang: sobald 1 s erreicht ist (einmal).
+  Druck abfragen(bool mitLang = true) {
     bool r = digitalRead(pin);
     if (r != roh) { roh = r; seit = millis(); }
     if (millis() - seit > 30 && r != stabil) {
       stabil = r;
-      return stabil == LOW;
+      if (stabil == LOW) {
+        gedruecktSeit = millis();
+        langGemeldet = false;
+        if (!mitLang) return Druck::Kurz;
+      } else if (mitLang && !langGemeldet) {
+        return Druck::Kurz;
+      }
     }
-    return false;
+    if (mitLang && stabil == LOW && !langGemeldet && millis() - gedruecktSeit >= LANG_MS) {
+      langGemeldet = true;
+      return Druck::Lang;
+    }
+    return Druck::Keiner;
   }
 };
 Taster taster1(PIN_TASTER1), taster2(PIN_TASTER2);
@@ -82,7 +101,7 @@ void beiNachricht(char* thema, byte* daten, unsigned int laenge) {
   offeneId = id;
   displayOn();
   displayAn = true;
-  displayText(text);
+  displayMeldung(text, doc["time"] | "", strcmp(doc["prio"] | "normal", "hoch") == 0);
   alarmStart();
 }
 
@@ -190,12 +209,22 @@ void loop() {
   statusPruefen();
   alarmLoop();
 
-  if (taster1.gedrueckt()) {
-    alarmStop();
-    sendeQuittung();
+  // Taster 1: kurz = Alarm stoppen und quittieren, lang = Display ein/aus
+  switch (taster1.abfragen()) {
+    case Druck::Kurz:
+      alarmStop();
+      sendeQuittung();
+      if (!displayAn) { displayOn(); displayAn = true; }
+      break;
+    case Druck::Lang:
+      displayAn = !displayAn;
+      displayAn ? displayOn() : displayOff();
+      break;
+    default: break;
   }
-  if (taster2.gedrueckt()) {
-    displayAn = !displayAn;
-    displayAn ? displayOn() : displayOff();
+  // Taster 2: kurz = weiterblättern (lang: später Statusseite)
+  if (taster2.abfragen() == Druck::Kurz) {
+    if (!displayAn) { displayOn(); displayAn = true; }
+    else displayWeiterblaettern();
   }
 }

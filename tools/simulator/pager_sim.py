@@ -27,13 +27,15 @@ import time
 
 import paho.mqtt.client as mqtt
 
-FW = "sim-0.2.0"
+FW = "sim-0.3.0"
 DISPLAY_BREITE, DISPLAY_ZEILEN = 21, 8   # OLED 128×64, Textgröße 1
+TEXTZEILEN = DISPLAY_ZEILEN - 1          # Zeile 0 ist die Kopfzeile
+HOCH, RUNTER = "▲", "▼"
 
 
 def display_zeilen(text: str) -> list[str]:
-    """Bildet firmware/src/display.cpp nach: Umbruch an Leerzeichen, \\n = neue Zeile,
-    höchstens 8 Zeilen, bei Überlänge endet die letzte Zeile mit »."""
+    """Bildet umbrechen() aus firmware/src/display.cpp nach:
+    21 Zeichen je Zeile, Umbruch an Leerzeichen, \\n = neue Zeile."""
     zeilen: list[str] = []
     for absatz in text.replace("\r", "").split("\n"):
         absatz = absatz.strip()
@@ -45,17 +47,47 @@ def display_zeilen(text: str) -> list[str]:
                     n = leer
             zeilen.append(absatz[:n])
             absatz = absatz[n:].strip()
-    if len(zeilen) > DISPLAY_ZEILEN:
-        zeilen = zeilen[:DISPLAY_ZEILEN]
-        zeilen[-1] = zeilen[-1][:DISPLAY_BREITE - 1].ljust(DISPLAY_BREITE - 1) + "»"
     return zeilen
 
 
-def display_kasten(text: str) -> str:
-    """Display als Kasten fürs Terminal."""
-    z = display_zeilen(text) or [""]
+def kopf_aus(zeit_iso: str) -> str:
+    """'2026-12-21T21:05:00+01:00' → '21:05 21.12.' (wie kopfAus() in der Firmware)."""
+    t = zeit_iso or ""
+    if len(t) < 16 or t[10] != "T":
+        return "--:--"
+    return f"{t[11:16]} {t[8:10]}.{t[5:7]}."
+
+
+def display_seiten(text: str, zeit_iso: str = "", hoch: bool = False) -> list[list[str]]:
+    """Alle Seiten einer Meldung, je 8 Zeilen: Kopfzeile + 7 Textzeilen."""
+    zeilen = display_zeilen(text)
+    anzahl = max(1, -(-len(zeilen) // TEXTZEILEN))
+    seiten = []
+    for s in range(anzahl):
+        kopf = list(kopf_aus(zeit_iso).ljust(DISPLAY_BREITE))
+        if hoch:
+            kopf[17] = "!"
+        if s > 0:
+            kopf[19] = HOCH
+        if s < anzahl - 1:
+            kopf[20] = RUNTER
+        seiten.append(["".join(kopf)] + zeilen[s * TEXTZEILEN:(s + 1) * TEXTZEILEN])
+    return seiten
+
+
+def display_kasten(text: str, zeit_iso: str = "", hoch: bool = False) -> str:
+    """Display fürs Terminal, Seite für Seite. Die Kopfzeile ist mit ▓ eingerahmt (invertiert)."""
     rand = "+" + "-" * (DISPLAY_BREITE + 2) + "+"
-    return "\n".join([rand] + [f"| {zeile.ljust(DISPLAY_BREITE)} |" for zeile in z] + [rand])
+    teile = []
+    seiten = display_seiten(text, zeit_iso, hoch)
+    for nr, seite in enumerate(seiten, 1):
+        if len(seiten) > 1:
+            teile.append(f"  Seite {nr}/{len(seiten)} (Taster 2 kurz = weiter)")
+        teile.append(rand)
+        teile.append(f"▓ {seite[0]} ▓")
+        teile += [f"| {z.ljust(DISPLAY_BREITE)} |" for z in seite[1:]]
+        teile.append(rand)
+    return "\n".join(teile)
 
 
 def jetzt() -> str:
@@ -86,6 +118,7 @@ def nachricht_pruefen(payload: bytes) -> dict | None:
     d["msg_id"] = str(d["msg_id"])
     d["text"] = str(d.get("text", ""))
     d["prio"] = str(d.get("prio", "normal"))
+    d["time"] = str(d.get("time", ""))
     return d
 
 
@@ -131,7 +164,7 @@ class Simulator:
         alarm = "!!! ALARM !!!" if n["prio"] == "hoch" else "Neue Nachricht"
         print("\n" + "=" * 48)
         print(f" 📳  {alarm}   [{n['msg_id']}]")
-        print(display_kasten(n["text"]))
+        print(display_kasten(n["text"], n.get("time", ""), n["prio"] == "hoch"))
         print("=" * 48)
         if self.args.keine_quittung:
             return

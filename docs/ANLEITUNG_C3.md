@@ -491,7 +491,7 @@ sequenceDiagram
 4. Pager vibriert und blinkt, Display zeigt den Text.
 5. Taster 1 drücken → Alarm aus, in Terminal 1 erscheint die Quittung.
 6. **Dieselbe** Nachricht (gleiche `msg_id`) noch einmal senden → **kein** zweiter Alarm.
-7. Taster 2 schaltet das Display aus und wieder ein.
+7. Taster 1 **lang** (1 s) schaltet das Display aus und wieder ein. Taster 2 kurz blättert bei langen Meldungen zur nächsten Seite.
 8. Pager ausstecken, eine Nachricht mit `msg_id` `t2` senden, Pager wieder einstecken → die Nachricht kommt nach dem Verbinden an (persistente Sitzung).
 
 **Typische Fehler:**
@@ -648,7 +648,7 @@ Jeden Zustand mindestens 30 s laufen lassen und den Mittelwert ins [Messprotokol
 | Zustand | So herstellen |
 |---|---|
 | Bereit, WLAN verbunden, Display an | Normalbetrieb |
-| Bereit, Display aus | Taster 2 |
+| Bereit, Display aus | Taster 1 lang |
 | Alarm | Nachricht senden |
 | Light Sleep | Testcode unten |
 

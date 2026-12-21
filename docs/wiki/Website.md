@@ -7,7 +7,7 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | Seite | Pfad | Funktion |
 |---|---|---|
 | Anmelden | `/login` | Benutzername + Passwort |
-| Senden | `/` | Reiter **Einsatz** (geordnet: Gruppe, Stufe/Stichwort, Ort, Beschreibung, Zusatz; Stufe und Ort Pflicht) oder **Freitext** (bis 160 Zeichen, Zeilenumbrüche erlaubt). Daneben eine Live-Vorschau des Pager-Displays (21 × 8 Zeichen) mit Zähler; zeigt die letzten 5 Nachrichten |
+| Senden | `/` | Reiter **Einsatz** (geordnet: Gruppe, Stufe/Stichwort, Ort, Beschreibung, Zusatz; Stufe und Ort Pflicht) oder **Freitext** (bis 160 Zeichen, Zeilenumbrüche erlaubt). Daneben eine Live-Vorschau des Pager-Displays (Kopfzeile + 7 Zeilen à 21 Zeichen, eine Box je Seite) mit Zähler; zeigt die letzten 5 Nachrichten |
 | Verlauf | `/verlauf` | letzte 200 Nachrichten mit Status „gesendet“ / „✔ quittiert“, Zeit und Weg der Quittung |
 | Geräte | `/geraete` | je Pager: online/offline, Alter der letzten Meldung, Akku (rot unter 20 %), Signal, Weg (WLAN/LTE-M), Firmware. Darunter: Gerät anlegen, umbenennen, löschen |
 | Benutzer | `/benutzer` | Benutzer anlegen und löschen, eigenes Passwort ändern |
