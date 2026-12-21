@@ -1,0 +1,20 @@
+# Zugangsdaten – niemals committen
+firmware/include/secrets.h
+.env
+*.key
+*.pem
+*.crt
+server/mosquitto/passwd
+server/mosquitto/acl
+server/wireguard/wg0.conf
+
+# Build
+firmware/.pio/
+firmware/.vscode/
+__pycache__/
+*.pyc
+venv/
+
+# System
+.DS_Store
+Thumbs.db

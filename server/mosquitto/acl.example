@@ -1,0 +1,15 @@
+# Zugriffsliste – kopieren nach /etc/mosquitto/acl
+
+user web
+topic write pager/+/alarm
+topic read  pager/+/ack
+topic read  pager/+/status
+
+user p01
+topic read  pager/p01/alarm
+topic write pager/p01/ack
+topic write pager/p01/status
+
+user sender
+topic read  pager/+/alarm
+topic write sender/status
