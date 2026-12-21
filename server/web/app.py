@@ -21,6 +21,7 @@ import secrets
 import sqlite3
 import sys
 import threading
+import traceback
 import time
 from pathlib import Path
 
@@ -39,7 +40,9 @@ OFFLINE_NACH_MIN = 2 * STATUS_INTERVALL_MIN + 5    # zwei verpasste Meldungen = 
 AKKU_WARNUNG_PCT = 20
 MAX_FEHLVERSUCHE = 5                               # danach Anmeldung gesperrt …
 SPERRE_S = 15 * 60                                 # … für 15 Minuten
-UNSICHERE_SCHLUESSEL = {"bitte-aendern", "change-me", "changeme", "geheim", "secret"}
+SITZUNG_S = 12 * 3600       # Anmeldung gilt höchstens 12 h
+MAX_ANFRAGE = 64 * 1024     # Byte je Anfrage; Formulare sind viel kleiner
+UNSICHERE_SCHLUESSEL = {"bitte-aendern", "change-me", "changeme", "geheim", "secret", "hier-den-erzeugten-schlüssel-eintragen"}
 # Zustand einer Meldung: wartet (in die MQTT-Warteschlange gegeben, Broker hat noch nicht
 # bestätigt), gesendet (Broker hat PUBACK geschickt), fehler (gar nicht gesendet)
 ZUSTAENDE = ("wartet", "gesendet", "fehler")
@@ -50,6 +53,11 @@ CREATE TABLE IF NOT EXISTS benutzer (
     name      TEXT UNIQUE NOT NULL,
     pw_hash   TEXT NOT NULL,
     admin     INTEGER NOT NULL DEFAULT 0     -- darf Benutzer verwalten
+);
+CREATE TABLE IF NOT EXISTS sitzungen (           -- eine Zeile je angemeldetem Browser
+    token     TEXT PRIMARY KEY,                  -- steht im (signierten) Cookie
+    name      TEXT NOT NULL,
+    erstellt  REAL NOT NULL                      -- time.time()
 );
 CREATE TABLE IF NOT EXISTS geraete (
     id          TEXT PRIMARY KEY,          -- z. B. p01
@@ -123,6 +131,27 @@ def db_anlegen(pfad: str, geraete: list[str]) -> None:
             con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (gid,))
 
 
+DISPLAY_BREITE = 21
+MAX_DISPLAY_ZEILEN = 32     # = MAX_ZEILEN in firmware/src/display.cpp; mehr Zeilen zeigt der Pager nicht
+
+
+def display_zeilen(text: str) -> list[str]:
+    """Wie umbrechen() in firmware/src/display.cpp (und Vorschau/Simulator): 21 Zeichen je Zeile,
+    Umbruch an Leerzeichen, \\n = neue Zeile, leere Absätze ergeben keine Zeile."""
+    zeilen: list[str] = []
+    for absatz in text.replace("\r", "").split("\n"):
+        absatz = absatz.strip()
+        while absatz:
+            n = min(len(absatz), DISPLAY_BREITE)
+            if n < len(absatz):
+                leer = absatz.rfind(" ", 0, n + 1)
+                if leer > 0:
+                    n = leer
+            zeilen.append(absatz[:n])
+            absatz = absatz[n:].strip()
+    return zeilen
+
+
 def text_normalisieren(text: str) -> str:
     """Zeilenumbrüche vereinheitlichen (Browser schicken \\r\\n), Leerzeilen und Ränder entfernen."""
     zeilen = [z.strip() for z in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
@@ -183,15 +212,40 @@ def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None)
 NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
 
 
-def wartende_uebernehmen(pfad: str, max_alter_s: int = NACHSENDEN_MAX_S) -> list[sqlite3.Row]:
-    """Nach einem Neustart: paho hielt „wartet“-Meldungen nur im Speicher, sie sind weg.
-    Ältere als max_alter_s werden „fehler“ (nicht gesendet), jüngere zurückgegeben, um sie
-    mit derselben msg_id erneut zu senden. Doppelt ankommende erkennt der Pager an der msg_id."""
-    grenze = (dt.datetime.now().astimezone() - dt.timedelta(seconds=max_alter_s)).isoformat(timespec="seconds")
+def letzte_rowid(pfad: str) -> int:
     with db_verbinden(pfad) as con:
-        con.execute("UPDATE nachrichten SET zustand = 'fehler' WHERE zustand = 'wartet' AND gesendet < ?",
-                    (grenze,))
-        return con.execute("SELECT * FROM nachrichten WHERE zustand = 'wartet' ORDER BY msg_id").fetchall()
+        return con.execute("SELECT COALESCE(MAX(rowid), 0) FROM nachrichten").fetchone()[0]
+
+
+def wartende_uebernehmen(pfad: str, bis_rowid: int,
+                         max_alter_s: int = NACHSENDEN_MAX_S) -> list[sqlite3.Row]:
+    """Nach einem Neustart: paho hielt „wartet“-Meldungen nur im Speicher, sie sind weg.
+
+    Betrachtet nur Meldungen, die VOR dem Start dieses Prozesses angelegt wurden (rowid bis
+    bis_rowid; neuere sendet die laufende Website selbst) und die noch nicht quittiert sind (dann kam sie ja an).
+    Ältere als max_alter_s werden „fehler“ (nicht gesendet), jüngere zurückgegeben, um sie mit
+    derselben msg_id erneut zu senden. Doppelt ankommende erkennt der Pager an der msg_id.
+    Zeiten werden als Zeitpunkte verglichen, nicht als Text, damit die Zeitumstellung nicht stört."""
+    jetzt_ = dt.datetime.now(dt.timezone.utc)
+    nachsenden, zu_alt = [], []
+    with db_verbinden(pfad) as con:
+        for z in con.execute("SELECT * FROM nachrichten WHERE zustand = 'wartet' AND rowid <= ? "
+                             "ORDER BY msg_id", (bis_rowid,)):
+            try:
+                angelegt = dt.datetime.fromisoformat(z["gesendet"])
+                if angelegt.tzinfo is None:
+                    angelegt = angelegt.astimezone()          # alte Einträge ohne Zeitzone: Ortszeit
+            except (TypeError, ValueError):
+                zu_alt.append(z["msg_id"])
+                continue
+            if z["quittiert"]:
+                con.execute("UPDATE nachrichten SET zustand = 'gesendet' WHERE msg_id = ?", (z["msg_id"],))
+            elif (jetzt_ - angelegt).total_seconds() > max_alter_s:
+                zu_alt.append(z["msg_id"])
+            else:
+                nachsenden.append(z)
+        con.executemany("UPDATE nachrichten SET zustand = 'fehler' WHERE msg_id = ?", [(m,) for m in zu_alt])
+    return nachsenden
 
 
 def zustand_setzen(pfad: str, msg_id: str, zustand: str) -> None:
@@ -224,8 +278,24 @@ def benutzer_anlegen(pfad: str, name: str, passwort: str, admin: bool = False) -
                     (name, generate_password_hash(passwort), 1 if (admin or erster) else 0))
 
 
+class _Schreibtransaktion:
+    """BEGIN IMMEDIATE: Prüfen und Ändern laufen ohne andere Schreiber dazwischen."""
+
+    def __init__(self, pfad: str):
+        self.con = db_verbinden(pfad)
+        self.con.isolation_level = None
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.con.execute("BEGIN IMMEDIATE")
+        return self.con
+
+    def __exit__(self, typ, *_):
+        self.con.execute("ROLLBACK" if typ else "COMMIT")
+        self.con.close()
+
+
 def admin_setzen(pfad: str, name: str, admin: bool) -> None:
-    with db_verbinden(pfad) as con:
+    with _Schreibtransaktion(pfad) as con:
         if not admin:
             andere = con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?",
                                  (name,)).fetchone()[0]
@@ -233,6 +303,29 @@ def admin_setzen(pfad: str, name: str, admin: bool) -> None:
                 raise ValueError("Mindestens ein Administrator muss bleiben")
         if not con.execute("UPDATE benutzer SET admin = ? WHERE name = ?", (1 if admin else 0, name)).rowcount:
             raise ValueError("Unbekannter Benutzer")
+
+
+def benutzer_entfernen(pfad: str, name: str, ausfuehrender: str) -> None:
+    """Löscht einen Benutzer samt seinen Sitzungen. Der letzte Administrator bleibt."""
+    if name == ausfuehrender:
+        raise ValueError("Den eigenen Zugang kann man nicht löschen")
+    with _Schreibtransaktion(pfad) as con:
+        zeile = con.execute("SELECT admin FROM benutzer WHERE name = ?", (name,)).fetchone()
+        if not zeile:
+            raise ValueError("Unbekannter Benutzer")
+        if zeile["admin"] and con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?",
+                                          (name,)).fetchone()[0] == 0:
+            raise ValueError("Mindestens ein Administrator muss bleiben")
+        con.execute("DELETE FROM benutzer WHERE name = ?", (name,))
+        con.execute("DELETE FROM sitzungen WHERE name = ?", (name,))
+
+
+def sichere_weiterleitung(ziel: str | None) -> str:
+    """Nur eigene Pfade. Browser entfernen Tab/CR/LF und lesen \\ wie /, daher nur eine feste
+    Zeichenauswahl erlauben; „//“ am Anfang wäre ein fremder Host."""
+    if ziel and re.fullmatch(r"/(?![/\\])[A-Za-z0-9/_.~?&=%+-]*", ziel):
+        return ziel
+    return "/"
 
 
 def geraet_anlegen(pfad: str, gid: str, bezeichnung: str = "") -> None:
@@ -322,11 +415,15 @@ class MqttBruecke:
         self.client.on_disconnect = lambda *a: self.verbunden.clear()
         self.client.on_message = self._on_message
         self.client.on_publish = self._on_publish
+        # Zweite Sicherung: eine Ausnahme in einem Rückruf beendet sonst den paho-Thread,
+        # „verbunden“ bliebe gesetzt und neue Meldungen hingen für immer auf „wartet“.
+        self.client.suppress_exceptions = True
         self.client.reconnect_delay_set(1, 60)
         self._mids: dict[int, str] = {}        # MQTT-Paket-ID → msg_id, bis der Broker bestätigt
         self._frueh: dict[int, float] = {}     # PUBACKs, die vor dem Eintrag in _mids ankamen
         self._lock = threading.Lock()          # nur für _mids/_frueh, NIE während client.publish()
         self._erstes_verbinden = True
+        self._bis_rowid = letzte_rowid(db_pfad)          # nur Meldungen von vor dem Start nachsenden
 
     def start(self) -> None:
         host = os.getenv("MQTT_HOST", "127.0.0.1")
@@ -351,17 +448,28 @@ class MqttBruecke:
             threading.Thread(target=self._nachsenden, daemon=True).start()
 
     def _nachsenden(self) -> None:
-        for z in wartende_uebernehmen(self.db_pfad):
+        for z in wartende_uebernehmen(self.db_pfad, self._bis_rowid):
             einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None
             print(f"Sende {z['msg_id']} nach Neustart erneut", file=sys.stderr)
             self.publish(f"pager/{z['geraet']}/alarm",
                          nutzlast(z["msg_id"], z["gesendet"], z["prio"], z["text"], einsatz),
                          qos=1, msg_id=z["msg_id"], warten_s=0)
 
+    def bereit(self) -> bool:
+        """Verbunden UND der paho-Thread läuft noch."""
+        thread = getattr(self.client, "_thread", None)
+        return self.verbunden.is_set() and thread is not None and thread.is_alive()
+
     def _on_message(self, client, userdata, msg):
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
-        verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
+        try:
+            verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
+        except Exception:                                       # noqa: BLE001
+            # Nie den paho-Thread beenden. Kaputte Daten werden protokolliert und verworfen;
+            # sonst stellt der Broker eine kaputte Quittung nach jedem Neustart erneut zu.
+            print(f"Fehler beim Verarbeiten von {msg.topic!r}:", file=sys.stderr)
+            traceback.print_exc()
 
     def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
         # Läuft im paho-Thread, während paho seine eigene Sperre (_out_message_mutex) hält.
@@ -371,7 +479,20 @@ class MqttBruecke:
                 # PUBACK kam vor dem Eintrag in publish() an; merken, publish() bestätigt dann
                 self._frueh[mid] = time.monotonic()
         if msg_id:
+            self._bestaetigen(msg_id)
+
+    def _bestaetigen(self, msg_id: str, versuch: int = 0) -> None:
+        """PUBACK speichern; schlägt das fehl (z. B. Datenbank gesperrt), später wiederholen,
+        sonst bliebe die Meldung für immer auf „wartet“."""
+        try:
             zustellung_bestaetigt(self.db_pfad, msg_id)
+        except Exception:                                       # noqa: BLE001
+            print(f"Bestätigung für {msg_id} nicht gespeichert (Versuch {versuch + 1}):", file=sys.stderr)
+            traceback.print_exc()
+            if versuch < 20:
+                t = threading.Timer(min(2 ** versuch * 0.2, 30), self._bestaetigen, (msg_id, versuch + 1))
+                t.daemon = True
+                t.start()
 
     def publish(self, topic: str, payload: str, qos: int = 1, msg_id: str | None = None,
                 warten_s: float = 1.0) -> str:
@@ -392,7 +513,7 @@ class MqttBruecke:
             if msg_id and not frueh and info.rc in (mqtt.MQTT_ERR_SUCCESS, mqtt.MQTT_ERR_NO_CONN):
                 self._mids[info.mid] = msg_id
         if msg_id and frueh:
-            zustellung_bestaetigt(self.db_pfad, msg_id)
+            self._bestaetigen(msg_id)
         if info.rc == mqtt.MQTT_ERR_SUCCESS:
             if qos > 0 and warten_s > 0:
                 try:
@@ -405,6 +526,27 @@ class MqttBruecke:
         return "fehler"
 
 
+MAX_EINGANG = 2048                                  # Byte; der Pager sendet höchstens ~160
+MSG_ID = re.compile(r"\d{8}-\d{4,6}")
+KURZTEXT = re.compile(r"[A-Za-z0-9._+:-]{1,40}")    # via, fw, acked_at: nur unkritische Zeichen
+STATUS_FELDER = {"battery_v": "zahl", "battery_pct": "zahl", "rssi": "zahl", "lte": "bool", "fw": "text"}
+
+
+def _status_bereinigen(daten: dict) -> dict:
+    """Nur bekannte Felder mit passendem Typ übernehmen; alles andere verwerfen."""
+    sauber = {}
+    for feld, art in STATUS_FELDER.items():
+        wert = daten.get(feld)
+        if art == "zahl" and isinstance(wert, (int, float)) and not isinstance(wert, bool) \
+                and -1e6 < wert < 1e6:
+            sauber[feld] = wert
+        elif art == "bool" and isinstance(wert, bool):
+            sauber[feld] = wert
+        elif art == "text" and isinstance(wert, str) and KURZTEXT.fullmatch(wert):
+            sauber[feld] = wert
+    return sauber
+
+
 def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool = False) -> None:
     """Quittung oder Status eines Pagers in die Datenbank schreiben."""
     teile = topic.split("/")
@@ -413,27 +555,47 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool 
     geraet, art = teile[1], teile[2]
     if not GERAET_ID.fullmatch(geraet) or art not in ("ack", "status"):
         return
+    if len(payload) > MAX_EINGANG:
+        print(f"Zu große Nachricht auf {topic} ({len(payload)} Byte) verworfen", file=sys.stderr)
+        return
     try:
         daten = json.loads(payload)
         if not isinstance(daten, dict):
             raise ValueError("kein Objekt")
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         print(f"Ungültige Daten auf {topic}", file=sys.stderr)
         return
+    if art == "ack":
+        msg_id = daten.get("msg_id")
+        if not isinstance(msg_id, str) or not MSG_ID.fullmatch(msg_id):
+            print(f"Quittung mit ungültiger msg_id auf {topic} verworfen", file=sys.stderr)
+            return
+        via = daten.get("via")
+        via = via if isinstance(via, str) and KURZTEXT.fullmatch(via) else "?"
+        zeit = daten.get("acked_at")
+        zeit = zeit if isinstance(zeit, str) and KURZTEXT.fullmatch(zeit) else jetzt()
+    else:
+        daten = _status_bereinigen(daten)
     with db_verbinden(db_pfad) as con:
         con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (geraet,))
         if art == "ack":
             con.execute(
                 "UPDATE nachrichten SET quittiert = ?, via = ? "
                 "WHERE msg_id = ? AND geraet = ? AND quittiert IS NULL",
-                (str(daten.get("acked_at") or jetzt()), str(daten.get("via", "?")),
-                 str(daten.get("msg_id", "")), geraet))
+                (zeit, via, msg_id, geraet))
         elif art == "status" and retained:
             # gespeicherter Status: Werte übernehmen, „zuletzt gesehen“ aber nicht verändern
             con.execute("UPDATE geraete SET status_json = ? WHERE id = ?", (json.dumps(daten), geraet))
         elif art == "status":
             con.execute("UPDATE geraete SET status_json = ?, zuletzt = ? WHERE id = ?",
                         (json.dumps(daten), jetzt(), geraet))
+
+
+def broker_bereit(bruecke) -> bool:
+    if hasattr(bruecke, "bereit"):
+        return bruecke.bereit()
+    verbunden = getattr(bruecke, "verbunden", None)
+    return verbunden.is_set() if verbunden is not None else True
 
 
 # --------------------------------------------------------------------------- Flask
@@ -453,6 +615,8 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "0") == "1",
+        PERMANENT_SESSION_LIFETIME=dt.timedelta(seconds=SITZUNG_S),
+        MAX_CONTENT_LENGTH=MAX_ANFRAGE,
     )
     if test_config:
         app.config.update(test_config)
@@ -488,7 +652,9 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     def csrf_pruefen():
         if request.method == "POST":
             gesendet, erwartet = request.form.get("csrf"), session.get("csrf")
-            if not gesendet or not erwartet or not secrets.compare_digest(gesendet, erwartet):
+            # als Bytes vergleichen: compare_digest wirft bei Nicht-ASCII-Text sonst TypeError (500)
+            if not gesendet or not erwartet or not secrets.compare_digest(
+                    gesendet.encode("utf-8", "replace"), erwartet.encode("utf-8", "replace")):
                 abort(400, "Formular abgelaufen, bitte Seite neu laden")
 
     def login_noetig(f):
@@ -496,10 +662,15 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         def wrapper(*a, **kw):
             if "benutzer" not in session:
                 return redirect(url_for("login", weiter=request.path))
-            # gelöschte Benutzer verlieren sofort den Zugang
-            zeile = db().execute("SELECT admin FROM benutzer WHERE name = ?",
-                                 (session["benutzer"],)).fetchone()
-            if not zeile:
+            # Sitzung muss serverseitig noch bestehen: abgemeldet, Passwort geändert, Benutzer
+            # gelöscht oder älter als SITZUNG_S → ein kopiertes Cookie gilt nicht mehr
+            zeile = db().execute(
+                "SELECT b.admin, s.erstellt FROM sitzungen s JOIN benutzer b ON b.name = s.name "
+                "WHERE s.token = ? AND s.name = ?", (session.get("sid", ""), session["benutzer"])).fetchone()
+            if not zeile or time.time() - zeile["erstellt"] > SITZUNG_S:
+                if zeile:
+                    db().execute("DELETE FROM sitzungen WHERE token = ?", (session.get("sid", ""),))
+                    db().commit()
                 session.clear()
                 return redirect(url_for("login"))
             g.admin = bool(zeile["admin"])
@@ -518,43 +689,58 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     fehlversuche: dict[tuple[str, str], list[float]] = {}
     fehl_lock = threading.Lock()
 
-    def gesperrt(schluessel) -> bool:
+    def versuch_anmelden(schluessel) -> bool:
+        """Zählt den Versuch VOR der Passwortprüfung (sonst prüfen parallele Anfragen mehr als
+        MAX_FEHLVERSUCHE). Gibt False zurück, wenn gesperrt. Bei Erfolg wird der Zähler gelöscht."""
+        jetzt_ = time.monotonic()
         with fehl_lock:
-            zeiten = [t for t in fehlversuche.get(schluessel, []) if time.monotonic() - t < SPERRE_S]
-            fehlversuche[schluessel] = zeiten
-            return len(zeiten) >= MAX_FEHLVERSUCHE
+            if len(fehlversuche) > 1000:                     # alte Einträge aufräumen
+                for k in [k for k, v in fehlversuche.items() if not v or jetzt_ - v[-1] >= SPERRE_S]:
+                    del fehlversuche[k]
+            zeiten = [t for t in fehlversuche.get(schluessel, []) if jetzt_ - t < SPERRE_S]
+            if len(zeiten) >= MAX_FEHLVERSUCHE:
+                fehlversuche[schluessel] = zeiten
+                return False
+            fehlversuche[schluessel] = zeiten + [jetzt_]
+            return True
 
     @app.context_processor
     def vorlagen_daten():
         bruecke = app.extensions["mqtt"]
-        verbunden = getattr(bruecke, "verbunden", None)
-        return {"mqtt_ok": verbunden.is_set() if verbunden else True,
+        return {"mqtt_ok": broker_bereit(bruecke),
                 "benutzer": session.get("benutzer"), "ist_admin": g.get("admin", False)}
 
     # ---------------- Seiten
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if request.method == "POST":
-            name = request.form.get("name", "")
+            name = request.form.get("name", "")[:64]          # lange Namen nicht im Speicher halten
             schluessel = (request.remote_addr or "?", name.lower())
-            if gesperrt(schluessel):
+            if not versuch_anmelden(schluessel):
                 flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
                 return render_template("login.html"), 429
-            zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone()
+            zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
+                if BENUTZERNAME.fullmatch(name) else None
             if zeile and check_password_hash(zeile["pw_hash"], request.form.get("passwort", "")):
                 with fehl_lock:
                     fehlversuche.pop(schluessel, None)
                 session.clear()
+                token = secrets.token_urlsafe(32)
+                db().execute("DELETE FROM sitzungen WHERE erstellt < ?", (time.time() - SITZUNG_S,))
+                db().execute("INSERT INTO sitzungen(token, name, erstellt) VALUES (?, ?, ?)",
+                             (token, name, time.time()))
+                db().commit()
+                session.permanent = True                      # Cookie mit Ablaufzeit
                 session["benutzer"] = name
-                weiter = request.args.get("weiter", "/")
-                return redirect(weiter if weiter.startswith("/") and not weiter.startswith("//") else "/")
-            with fehl_lock:
-                fehlversuche.setdefault(schluessel, []).append(time.monotonic())
+                session["sid"] = token
+                return redirect(sichere_weiterleitung(request.args.get("weiter")))
             flash("Benutzername oder Passwort falsch", "fehler")
         return render_template("login.html")
 
     @app.route("/logout", methods=["POST"])
     def logout():
+        db().execute("DELETE FROM sitzungen WHERE token = ?", (session.get("sid", ""),))
+        db().commit()
         session.clear()
         return redirect(url_for("login"))
 
@@ -576,6 +762,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                     vorschlaege[k].append(e[k])
         return render_template("senden.html", geraete=geraete, letzte=letzte, max_text=MAX_TEXT,
                                felder=EINSATZ_FELDER, vorschlaege=vorschlaege,
+                               max_zeilen=MAX_DISPLAY_ZEILEN,
                                art="einsatz" if request.args.get("art") == "einsatz" else "frei",
                                status=geraete_status())
 
@@ -602,11 +789,13 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
             flash("Einsatzmeldung braucht mindestens Stufe und Ort", "fehler")
         elif not text or len(text) > MAX_TEXT:
             flash(f"Text muss 1 bis {MAX_TEXT} Zeichen haben (jetzt {len(text)})", "fehler")
+        elif len(display_zeilen(text)) > MAX_DISPLAY_ZEILEN:
+            flash(f"Text ergibt {len(display_zeilen(text))} Displayzeilen, der Pager zeigt höchstens "
+                  f"{MAX_DISPLAY_ZEILEN}. Bitte weniger Zeilenumbrüche verwenden.", "fehler")
         else:
             # Erst speichern (eigene ID für jeden Versuch), dann senden
             msg_id, zeit = meldung_anlegen(app.config["DB"], geraet, prio, text, session["benutzer"], einsatz)
-            verbunden = getattr(bruecke, "verbunden", None)
-            if verbunden is not None and not verbunden.is_set():
+            if not broker_bereit(bruecke):
                 # Nicht an paho übergeben: paho würde die Nachricht sonst still zwischenspeichern
                 # und nach dem Neuverbinden doch noch senden.
                 zustand_setzen(app.config["DB"], msg_id, "fehler")
@@ -638,7 +827,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         zeilen = []
         for z in db().execute("SELECT * FROM geraete ORDER BY id").fetchall():
             try:
-                status = json.loads(z["status_json"]) if z["status_json"] else {}
+                status = _status_bereinigen(json.loads(z["status_json"])) if z["status_json"] else {}   # auch Altdaten
             except ValueError:
                 status = {}
             minuten = alter_minuten(z["zuletzt"])
@@ -749,6 +938,9 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 passwort_pruefen(neu)
                 con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ?",
                             (generate_password_hash(neu), session["benutzer"]))
+                # alle anderen Sitzungen dieses Benutzers beenden, die eigene bleibt
+                con.execute("DELETE FROM sitzungen WHERE name = ? AND token <> ?",
+                            (session["benutzer"], session.get("sid", "")))
                 con.commit()
                 flash("Passwort geändert", "ok")
             except ValueError as e:
@@ -759,17 +951,11 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     @login_noetig
     @admin_noetig
     def benutzer_loeschen(name):
-        con = db()
-        if name == session["benutzer"]:
-            flash("Den eigenen Zugang kann man nicht löschen", "fehler")
-        elif con.execute("SELECT admin FROM benutzer WHERE name = ?", (name,)).fetchone() and \
-                con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1 AND name <> ?", (name,)).fetchone()[0] == 0:
-            flash("Mindestens ein Administrator muss bleiben", "fehler")
-        elif con.execute("DELETE FROM benutzer WHERE name = ?", (name,)).rowcount:
-            con.commit()
+        try:
+            benutzer_entfernen(app.config["DB"], name, session["benutzer"])
             flash(f"Benutzer {name} gelöscht", "ok")
-        else:
-            flash("Unbekannter Benutzer", "fehler")
+        except ValueError as e:
+            flash(str(e), "fehler")
         return redirect(url_for("benutzer"))
 
     return app
@@ -814,6 +1000,9 @@ def main(argv: list[str]) -> int:
         # Betrieb: Waitress statt Flask-Entwicklungsserver. Nur EIN Prozess, weil der
         # MQTT-Client eine feste Client-ID mit persistenter Sitzung hat.
         from waitress import serve
+        if os.getenv("COOKIE_SECURE", "0") != "1":
+            print("WARNUNG: COOKIE_SECURE ist nicht 1. Hinter HTTPS (Nginx) COOKIE_SECURE=1 setzen, "
+                  "sonst kann das Anmelde-Cookie unverschlüsselt übertragen werden.", file=sys.stderr)
         serve(create_app(), host=os.getenv("WEB_HOST", "127.0.0.1"),
               port=int(os.getenv("WEB_PORT", "5000")), **waitress_optionen())
         return 0

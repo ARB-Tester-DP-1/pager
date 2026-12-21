@@ -28,9 +28,11 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | nicht gesendet | Broker war nicht erreichbar, die Meldung wurde nicht abgeschickt und wird auch nicht nachgesendet |
 | wartet | an den MQTT-Client übergeben, der Broker hat noch nicht bestätigt (z. B. Verbindung brach genau beim Senden ab). Solange die Website läuft, sendet der MQTT-Client nach dem Neuverbinden selbst nach. Seine Warteschlange liegt aber nur im Speicher: Nach einem Neustart der Website werden „wartet“-Meldungen, die jünger als 10 min sind, mit derselben `msg_id` erneut gesendet (der Pager erkennt Doppelte), ältere werden „nicht gesendet“. |
 | offen | der Broker hat die Meldung angenommen (PUBACK), der Pager hat noch nicht quittiert |
-
-Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“.
 | quittiert | Quittung vom Pager ist da, mit Zeit und Weg |
+
+Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“. Nachgesendet werden nach einem Neustart nur Meldungen, die vor dem Start angelegt und noch nicht quittiert wurden; das Alter wird als Zeitpunkt verglichen, damit die Zeitumstellung nicht stört.
+
+**Kaputte Daten vom Pager:** Quittungen und Status werden geprüft (Größe bis 2 KB, `msg_id` im Format `JJJJMMTT-NNNN`, nur bekannte Statusfelder mit passendem Typ). Ungültiges wird protokolliert und verworfen. Ein Fehler beim Verarbeiten beendet nie die MQTT-Verbindung; schlägt das Speichern einer Broker-Bestätigung fehl, wird es wiederholt. Die Anzeige „Broker verbunden“ prüft auch, ob der MQTT-Thread noch läuft.
 
 **Status vom Broker gespeichert (retain):** Beim Verbinden liefert der Broker den zuletzt gespeicherten Status jedes Pagers. Die Werte (Akku usw.) werden übernommen, „zuletzt gesehen“ ändert sich dadurch aber nicht. Sonst stünde ein seit Wochen stiller Pager nach jedem Neustart der Website eine Stunde lang auf „online“.
 
@@ -53,16 +55,18 @@ flowchart LR
 |---|---|
 | `create_app()` | baut die Flask-App; für Tests kann ein Ersatz-MQTT-Objekt übergeben werden |
 | `MqttBruecke` | Verbindung zum Broker im Hintergrund, abonniert `pager/+/ack` und `pager/+/status` |
-| `verarbeite_eingang()` | schreibt Quittungen und Status in die Datenbank, ignoriert ungültige Daten |
-| `neue_msg_id()` | `JJJJMMTT-NNNN`, laufend pro Tag |
+| `verarbeite_eingang()` | prüft Quittungen und Status und schreibt sie in die Datenbank, verwirft ungültige Daten |
+| `meldung_anlegen()` | vergibt die `msg_id` (`JJJJMMTT-NNNN`, laufend pro Tag) und speichert die Meldung in einer Transaktion |
+| `wartende_uebernehmen()` | wählt nach einem Neustart die nachzusendenden Meldungen aus |
 
 ## Datenbank
 
 | Tabelle | Spalten |
 |---|---|
-| `benutzer` | `id`, `name`, `pw_hash` |
+| `benutzer` | `id`, `name`, `pw_hash`, `admin` |
+| `sitzungen` | `token`, `name`, `erstellt` (eine Zeile je angemeldetem Browser) |
 | `geraete` | `id` (z. B. `p01`), `bezeichnung`, `status_json`, `zuletzt` |
-| `nachrichten` | `msg_id`, `geraet`, `prio`, `text`, `absender`, `gesendet`, `quittiert`, `via` |
+| `nachrichten` | `msg_id`, `geraet`, `prio`, `text`, `absender`, `gesendet`, `quittiert`, `via`, `einsatz_json`, `zustand` |
 
 ## Konfiguration (`server/web/.env`)
 
@@ -76,7 +80,7 @@ flowchart LR
 | `MQTT_USER`, `MQTT_PASSWORD` | – | Zugang (ab Phase 3: Benutzer `web`) |
 | `MQTT_CA` | – | CA-Zertifikat, schaltet TLS ein |
 | `MQTT_CLIENT_ID` | `web` | feste Client-ID für die persistente Sitzung |
-| `COOKIE_SECURE` | `0` | hinter HTTPS auf `1` |
+| `COOKIE_SECURE` | `0` | hinter HTTPS **auf `1` setzen** (`app.py serve` warnt sonst) |
 | `WEB_HOST`, `WEB_PORT` | `127.0.0.1`, `5000` | Adresse des Entwicklungsservers |
 
 ## Befehle
@@ -94,14 +98,15 @@ python -m pytest server/web/tests     # Tests
 |---|---|
 | Passwörter | nur als Hash (Werkzeug, PBKDF2/scrypt) |
 | CSRF | Token in jedem Formular, Vergleich mit `compare_digest` |
-| Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS |
-| Weiterleitung nach Login | nur auf eigene Pfade (kein offener Redirect) |
+| Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS. Jede Anmeldung bekommt einen Eintrag in `sitzungen`; Abmelden löscht ihn, ein Passwortwechsel beendet alle anderen Sitzungen des Benutzers, nach 12 h ist man abgemeldet. Ein kopiertes Cookie gilt danach nicht mehr |
+| Weiterleitung nach Login | nur auf eigene Pfade aus einer festen Zeichenauswahl (kein Tab, CR, LF, `\`, kein `//` am Anfang) |
+| Anfragegröße | höchstens 64 KB (HTTP 413) |
 | Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
 | Passwort ändern | nur mit dem bisherigen Passwort |
-| Passwortraten | nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
+| Passwortraten | jeder Versuch zählt schon vor der Prüfung (auch parallele), Benutzername auf 64 Zeichen gekürzt; nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
 | Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
 | Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |
-| Eingehende MQTT-Daten | nur Themen `ack`/`status` und gültige Geräte-IDs |
+| Eingehende MQTT-Daten | nur Themen `ack`/`status`, gültige Geräte-IDs, geprüfte Felder und Typen, höchstens 2 KB |
 
 ## Betrieb auf dem Server
 

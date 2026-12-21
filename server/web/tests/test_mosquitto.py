@@ -5,12 +5,15 @@ Die übrigen Tests nutzen einen Ersatz für MQTT und können Fehler im Zusammens
 übersprungen; in CI ist PAGER_MOSQUITTO_PFLICHT=1 gesetzt, dann schlagen sie stattdessen fehl.
 """
 import os
+import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
+import types
 import uuid
 from pathlib import Path
 
@@ -38,7 +41,8 @@ def broker(tmp_path):
     port = _freier_port()
     conf = tmp_path / "mosquitto.conf"
     conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n"
-                    f"persistence true\npersistence_location {tmp_path}/\n")
+                    f"persistence true\npersistence_location {tmp_path}/\n"
+                    + ("user root\n" if os.geteuid() == 0 else ""))
 
     class Broker:
         proc = None
@@ -69,10 +73,10 @@ def broker(tmp_path):
     b.stop()
 
 
-def _website(tmp_path, broker, monkeypatch, db=None):
+def _website(tmp_path, broker, monkeypatch, db=None, client_id=None):
     monkeypatch.setenv("MQTT_HOST", "127.0.0.1")
     monkeypatch.setenv("MQTT_PORT", str(broker.port))
-    monkeypatch.setenv("MQTT_CLIENT_ID", "test-" + uuid.uuid4().hex[:8])
+    monkeypatch.setenv("MQTT_CLIENT_ID", client_id or "test-" + uuid.uuid4().hex[:8])
     db = db or str(tmp_path / "t.db")
     app = pager_app.create_app({"DB": db, "TESTING": True, "SECRET_KEY": "x" * 32})
     bruecke = app.extensions["mqtt"]
@@ -173,3 +177,360 @@ def test_wartende_meldung_wird_nach_neustart_nachgesendet(tmp_path, broker, monk
     finally:
         pager.loop_stop()
         pager.disconnect()
+
+
+def _warte_auf(bedingung, s=10):
+    frist = time.monotonic() + s
+    while time.monotonic() < frist:
+        if bedingung():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _zustand(db, msg_id):
+    with pager_app.db_verbinden(db) as con:
+        return con.execute("SELECT zustand FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0]
+
+
+@pytest.mark.parametrize("thema, nutzlast", [
+    ("pager/p01/ack", '{"msg_id":"\\ud800"}'.encode()),          # einzelnes Surrogat: SQLite kann es nicht speichern
+    ("pager/p01/ack", b"[" * 200_000),                             # RecursionError im JSON-Parser
+    ("pager/p01/status", b'{"battery_pct":"x","rssi":"\\ud800"}'),  # falsche Typen (K5)
+], ids=["surrogat", "rekursion", "falsche-typen"])
+def test_kaputte_pagerdaten_legen_die_bruecke_nicht_still(tmp_path, broker, monkeypatch, thema, nutzlast):
+    """B1: Eine Ausnahme im paho-Thread beendete ihn; „verbunden“ blieb gesetzt, neue Meldungen
+    blieben für immer auf „wartet“. Danach muss alles weiterlaufen."""
+    import paho.mqtt.client as mqtt
+
+    app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    try:
+        pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-kaputt")
+        pager.connect("127.0.0.1", broker.port)
+        pager.loop_start()
+        pager.publish(thema, nutzlast, qos=1).wait_for_publish(5)
+        pager.loop_stop()
+        pager.disconnect()
+        time.sleep(0.5)
+        msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "danach", "anna")
+        assert bruecke.publish("pager/p01/alarm", pager_app.nutzlast(msg_id, zeit, "normal", "danach", None),
+                               msg_id=msg_id) == "bestaetigt"
+        assert _zustand(db, msg_id) == "gesendet"
+        assert bruecke.bereit()
+        pager_app.benutzer_anlegen(db, "anna", "geheimes-passwort")
+        c = _anmelden(app, "anna")
+        assert c.get("/geraete").status_code == 200
+    finally:
+        bruecke.stoppen()
+
+
+def test_puback_wird_nachgetragen_wenn_speichern_fehlschlaegt(tmp_path, broker, monkeypatch):
+    """B1: Schlägt das Speichern der Bestätigung fehl (Datenbank gesperrt), wird es wiederholt."""
+    app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    echt = pager_app.zustellung_bestaetigt
+    fehlschlaege = []
+
+    def einmal_gesperrt(pfad, msg_id):
+        if not fehlschlaege:
+            fehlschlaege.append(msg_id)
+            raise pager_app.sqlite3.OperationalError("database is locked")
+        echt(pfad, msg_id)
+    monkeypatch.setattr(pager_app, "zustellung_bestaetigt", einmal_gesperrt)
+    try:
+        msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+        bruecke.publish("pager/p01/alarm", pager_app.nutzlast(msg_id, zeit, "normal", "x", None), msg_id=msg_id)
+        assert _warte_auf(lambda: _zustand(db, msg_id) == "gesendet"), "Bestätigung nicht nachgetragen"
+        assert fehlschlaege == [msg_id] and bruecke.bereit()
+    finally:
+        bruecke.stoppen()
+
+
+REPO_CONF = Path(__file__).resolve().parents[2] / "mosquitto" / "mosquitto.conf"
+
+
+def test_bestaetigte_meldung_uebersteht_stromausfall(tmp_path):
+    """W1: Broker bestätigt die Meldung (PUBACK), der Pager ist offline, dann fällt der Strom
+    aus (kill -9). Nach dem Neustart muss die Meldung beim Pager ankommen. Die Einstellungen
+    zur Speicherung stammen aus server/mosquitto/mosquitto.conf."""
+    import paho.mqtt.client as mqtt
+
+    if not MOSQUITTO:
+        if os.getenv("PAGER_MOSQUITTO_PFLICHT") == "1":
+            pytest.fail("mosquitto nicht gefunden, in CI aber Pflicht")
+        pytest.skip("mosquitto nicht installiert")
+    speichern = [z for z in REPO_CONF.read_text().splitlines()
+                 if z.split(" ")[0] in ("persistence", "autosave_on_changes", "autosave_interval")]
+    assert any(z.startswith("persistence true") for z in speichern)
+    port = _freier_port()
+    conf = tmp_path / "m.conf"
+    als_root = "user root\n" if os.geteuid() == 0 else ""   # sonst wechselt mosquitto zu „mosquitto“ und darf nicht schreiben
+    conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\npersistence_location {tmp_path}/\n" + als_root
+                    + "\n".join(speichern) + "\n")
+
+    def starten():
+        p = subprocess.Popen([MOSQUITTO, "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert _warte_auf(lambda: _port_offen(port), 5), "mosquitto startet nicht"
+        return p
+
+    proc = starten()
+    try:
+        empfangen = []
+        pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-strom", clean_session=False)
+        pager.on_message = lambda c, u, m: empfangen.append(m.payload)
+        pager.connect("127.0.0.1", port)
+        pager.loop_start()
+        pager.subscribe("pager/p01/alarm", 1)
+        time.sleep(0.5)
+        pager.disconnect()                                    # Pager offline
+        pager.loop_stop()
+
+        web = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="web-strom")
+        web.connect("127.0.0.1", port)
+        web.loop_start()
+        info = web.publish("pager/p01/alarm", b'{"msg_id":"20261221-0001"}', qos=1)
+        info.wait_for_publish(5)
+        assert info.is_published()                            # vom Broker bestätigt
+        web.loop_stop()
+        time.sleep(1.5)                                       # autosave_interval
+        proc.kill()                                           # Stromausfall: kein sauberes Beenden
+        proc.wait(5)
+
+        proc = starten()
+        pager.reconnect()
+        pager.loop_start()
+        assert _warte_auf(lambda: empfangen, 5), "Meldung nach Neustart verloren"
+        pager.loop_stop()
+        pager.disconnect()
+    finally:
+        proc.kill()
+        proc.wait(5)
+
+
+def _port_offen(port):
+    try:
+        socket.create_connection(("127.0.0.1", port), 0.2).close()
+        return True
+    except OSError:
+        return False
+
+
+# --------------------------------------------------------------------------- W4: Tests, die eingebaute Fehler finden
+def test_deadlock_direkt_viele_threads(tmp_path, broker, monkeypatch):
+    """Wie im Betrieb unter Last: 4 Threads rufen publish() direkt und ohne Warten auf.
+    Findet eine Sperre um client.publish() zuverlässig (der Test über die Website nur manchmal)."""
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    fertig = []
+
+    def senden(n):
+        for i in range(500):
+            bruecke.publish("pager/p01/alarm", f'{{"i":{i}}}', qos=1, msg_id=f"t{n}-{i}", warten_s=0)
+        fertig.append(n)
+    threads = [threading.Thread(target=senden, args=(n,), daemon=True) for n in range(4)]
+    for t in threads:
+        t.start()
+    frist = time.monotonic() + 30
+    for t in threads:
+        t.join(max(0, frist - time.monotonic()))
+    haengt = len(fertig) < 4
+    try:
+        assert not haengt, "publish() hängt (Deadlock)"
+    finally:
+        if not haengt:
+            bruecke.stoppen()
+
+
+def test_frueher_puback_wird_verbucht(tmp_path):
+    """Der PUBACK kann ankommen, bevor publish() die Paket-ID eingetragen hat. Nachgestellt,
+    indem _on_publish genau in dieser Lücke aufgerufen wird (ohne Broker, damit nur dieser
+    eine Aufruf zählt)."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    bruecke = pager_app.MqttBruecke(db)
+    echt = bruecke.client.publish
+
+    def publish_mit_fruehem_puback(*a, **kw):
+        info = echt(*a, **kw)
+        bruecke._on_publish(bruecke.client, None, info.mid)
+        return info
+    bruecke.client.publish = publish_mit_fruehem_puback
+    msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+    bruecke.publish("pager/p01/alarm", "{}", msg_id=msg_id, warten_s=0)
+    assert _zustand(db, msg_id) == "gesendet"
+    assert not bruecke._mids and not bruecke._frueh
+
+
+def test_ohne_puback_nicht_bestaetigt(tmp_path, broker, monkeypatch):
+    """Broker eingefroren (Verbindung steht noch, aber kein PUBACK): nicht „bestaetigt“."""
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    try:
+        msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+        broker.proc.send_signal(signal.SIGSTOP)
+        try:
+            ergebnis = bruecke.publish("pager/p01/alarm", "{}", msg_id=msg_id, warten_s=0.5)
+        finally:
+            broker.proc.send_signal(signal.SIGCONT)
+        assert ergebnis == "unterwegs" and _zustand(db, msg_id) == "wartet"
+        assert _warte_auf(lambda: _zustand(db, msg_id) == "gesendet"), "PUBACK nach dem Auftauen fehlt"
+    finally:
+        bruecke.stoppen()
+
+
+def test_broker_weg_wird_erkannt(tmp_path, broker, monkeypatch):
+    """Broker beendet: bereit() wird falsch, die Website sendet nicht und sagt das."""
+    app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    pager_app.benutzer_anlegen(db, "anna", "geheimes-passwort")
+    c = _anmelden(app, "anna")
+    try:
+        broker.stop()
+        assert _warte_auf(lambda: not bruecke.bereit(), 5), "Verbindungsabbruch nicht erkannt"
+        r = c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": "x", "csrf": csrf(c, "/")},
+                   follow_redirects=True)
+        assert "nicht gesendet" in r.get_data(as_text=True)
+        assert _zustaende(db) == ["fehler"]
+        broker.start()
+        assert _warte_auf(bruecke.bereit, 15), "kein Neuverbinden"
+    finally:
+        bruecke.stoppen()
+
+
+def test_neuverbinden_sendet_nicht_doppelt(tmp_path, broker, monkeypatch):
+    """Meldung liegt in pahos Warteschlange (Broker weg). Nach dem Neuverbinden sendet paho
+    selbst nach; die Website darf sie nicht zusätzlich senden (das tut sie nur nach ihrem Start)."""
+    import paho.mqtt.client as mqtt
+
+    empfangen = []
+    pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-doppelt", clean_session=False)
+    pager.on_message = lambda c, u, m: empfangen.append(m.payload.decode())
+    pager.reconnect_delay_set(0.2, 1)
+    pager.connect("127.0.0.1", broker.port)
+    pager.subscribe("pager/p01/alarm", 1)
+    pager.loop_start()
+    _app, bruecke, db = _website(tmp_path, broker, monkeypatch)
+    bruecke.client.reconnect_delay_set(0.2, 1)
+    try:
+        time.sleep(0.5)
+        broker.stop()
+        assert _warte_auf(lambda: not bruecke.bereit(), 5)
+        msg_id, zeit = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+        assert bruecke.publish("pager/p01/alarm", pager_app.nutzlast(msg_id, zeit, "normal", "x", None),
+                               msg_id=msg_id) == "warteschlange"
+        broker.start()
+        assert _warte_auf(lambda: _zustand(db, msg_id) == "gesendet", 15)
+        assert _warte_auf(lambda: empfangen, 10), "Pager hat nichts bekommen"
+        time.sleep(1.5)
+        assert sum(msg_id in e for e in empfangen) == 1, empfangen
+    finally:
+        bruecke.stoppen()
+        pager.loop_stop()
+        pager.disconnect()
+
+
+def test_quittung_waehrend_neustart_der_website_geht_nicht_verloren(tmp_path, broker, monkeypatch):
+    """Persistente Sitzung (clean_session=False): Quittungen, die ankommen, während die Website
+    neu startet, hält der Broker fest und liefert sie danach."""
+    import paho.mqtt.client as mqtt
+
+    db = str(tmp_path / "t.db")
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-fest")
+    msg_id, _ = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+    bruecke.stoppen()                                       # Website aus
+    pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-ack")
+    pager.connect("127.0.0.1", broker.port)
+    pager.loop_start()
+    pager.publish("pager/p01/ack", f'{{"msg_id":"{msg_id}","via":"wlan"}}', qos=1).wait_for_publish(5)
+    pager.loop_stop()
+    pager.disconnect()
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-fest")
+    try:
+        assert _warte_auf(lambda: pager_app.db_verbinden(db).execute(
+            "SELECT quittiert FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0], 10), \
+            "Quittung verloren"
+    finally:
+        bruecke.stoppen()
+
+
+def test_nachsenden_nur_beim_ersten_verbinden(tmp_path):
+    """Nach dem Start einmal nachsenden; bei jedem späteren Neuverbinden sendet paho seine
+    Warteschlange selbst nach, ein zweites Nachsenden der Website wäre doppelt."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    bruecke = pager_app.MqttBruecke(db)
+    starts = []
+    bruecke._nachsenden = lambda: starts.append(1)
+    client = types.SimpleNamespace(subscribe=lambda *a, **k: None)
+    ok = types.SimpleNamespace(is_failure=False)
+    for _ in range(3):                                  # Start, dann zweimal Neuverbinden
+        bruecke._on_connect(client, None, None, ok, None)
+    time.sleep(0.2)
+    assert starts == [1]
+
+
+# --------------------------------------------------------------------------- F1: Einstellungen aus der Anleitung
+ANLEITUNG = Path(__file__).resolve().parents[3] / "docs" / "ANLEITUNG_C3.md"
+
+
+def _web_env_aus_anleitung() -> dict:
+    """Die ini-Vorlage für /etc/pager/web.env aus ANLEITUNG_C3, Abschnitt 3C."""
+    text = ANLEITUNG.read_text()
+    start = text.index("**Einstellungen der Website** (`/etc/pager/web.env`")
+    block = text[start:].split("```ini", 1)[1].split("```", 1)[0]
+    werte = {}
+    for zeile in block.splitlines():
+        zeile = zeile.strip()
+        if zeile and not zeile.startswith("#") and "=" in zeile:
+            k, v = zeile.split("=", 1)
+            werte[k] = v
+    return werte
+
+
+def _zertifikate_aus_anleitung(ordner: Path) -> str:
+    """Führt die openssl-Befehle aus ANLEITUNG_C3, Schritt 3.1, aus (ohne die sudo-Zeilen)."""
+    text = ANLEITUNG.read_text()
+    block = text[text.index("openssl genrsa -out ca.key"):].split("```", 1)[0]
+    block = block.split("# 3.", 1)[0]
+    name = re.search(r"^NAME=(\S+)", block, re.M).group(1)
+    subprocess.run(["bash", "-e", "-c", block], cwd=ordner, check=True, capture_output=True)
+    return name
+
+
+def test_f1_website_verbindet_sich_mit_werten_aus_der_anleitung(tmp_path, monkeypatch):
+    if not MOSQUITTO or not shutil.which("openssl"):
+        if os.getenv("PAGER_MOSQUITTO_PFLICHT") == "1":
+            pytest.fail("mosquitto/openssl nicht gefunden, in CI aber Pflicht")
+        pytest.skip("mosquitto oder openssl fehlt")
+    name = _zertifikate_aus_anleitung(tmp_path)
+    env = _web_env_aus_anleitung()
+    port = _freier_port()
+    conf = tmp_path / "tls.conf"
+    conf.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n"
+                    f"cafile {tmp_path}/ca.crt\ncertfile {tmp_path}/server.crt\nkeyfile {tmp_path}/server.key\n"
+                    + ("user root\n" if os.geteuid() == 0 else ""))
+    proc = subprocess.Popen([MOSQUITTO, "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        assert _warte_auf(lambda: _port_offen(port), 5), "mosquitto mit TLS startet nicht"
+        # /etc/hosts aus der Anleitung nachbilden: der DynDNS-Name zeigt auf den Pi selbst
+        echt = socket.getaddrinfo
+        monkeypatch.setattr(socket, "getaddrinfo",
+                            lambda host, *a, **k: echt("127.0.0.1" if host == name else host, *a, **k))
+        monkeypatch.setenv("MQTT_HOST", env["MQTT_HOST"])
+        monkeypatch.setenv("MQTT_PORT", str(port))
+        monkeypatch.setenv("MQTT_CA", str(tmp_path / "ca.crt"))
+        monkeypatch.setenv("MQTT_CLIENT_ID", "web-tls-" + uuid.uuid4().hex[:6])
+        monkeypatch.delenv("MQTT_USER", raising=False)
+        app = pager_app.create_app({"DB": str(tmp_path / "t.db"), "TESTING": True, "SECRET_KEY": "x" * 32})
+        bruecke = app.extensions["mqtt"]
+        try:
+            assert bruecke.verbunden.wait(10), f"keine TLS-Verbindung mit MQTT_HOST={env['MQTT_HOST']}"
+        finally:
+            bruecke.stoppen()
+        # die Anleitung sagt an dieser Stelle, wie der Name auf den Pi zeigt
+        assert "/etc/hosts" in ANLEITUNG.read_text().split("**Einstellungen der Website**", 1)[1][:2500]
+    finally:
+        proc.kill()
+        proc.wait(5)
+
+
+def test_f1_platzhalter_aus_der_anleitung_verhindert_den_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("SECRET_KEY", _web_env_aus_anleitung()["SECRET_KEY"])
+    with pytest.raises(SystemExit):
+        pager_app.create_app({"DB": str(tmp_path / "t.db")}, mqtt=object())

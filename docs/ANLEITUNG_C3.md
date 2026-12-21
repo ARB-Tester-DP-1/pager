@@ -456,6 +456,9 @@ Jetzt kommt die Gegenseite: der Broker, über den Nachrichten zum Pager gelangen
    # NUR für Phase 1 im Heimnetz! In Phase 3 löschen.
    listener 1883
    allow_anonymous true
+   # Meldungen sofort auf die SD-Karte schreiben (übersteht Stromausfall)
+   autosave_on_changes true
+   autosave_interval 1
    ```
    Speichern mit `Strg+O`, `Enter`, `Strg+X`.
 3. Neu starten und Status prüfen:
@@ -1058,6 +1061,38 @@ sudo nginx -t && sudo systemctl reload nginx
 ```
 
 > Mit der eigenen CA zeigt der Browser eine Warnung, bis du `ca.crt` auf deinen Geräten als vertrauenswürdig importierst. Alternative: ein Let's-Encrypt-Zertifikat mit `certbot` (dafür muss zusätzlich Port 80 erreichbar sein).
+
+**Einstellungen der Website** (`/etc/pager/web.env`, nur für root und den Dienst lesbar):
+
+```bash
+sudo mkdir -p /etc/pager
+sudo nano /etc/pager/web.env
+```
+
+```ini
+# Schlüssel erzeugen: python3 -c "import secrets; print(secrets.token_hex(32))"
+SECRET_KEY=hier-den-erzeugten-Schlüssel-eintragen
+# Pflicht hinter HTTPS: Cookie nur über verschlüsselte Verbindungen
+COOKIE_SECURE=1
+PAGER_DB=/home/pi/pager/server/web/pager.db
+# Der Name aus dem Server-Zertifikat (Schritt 3.1), nicht 127.0.0.1: sonst schlägt TLS fehl
+MQTT_HOST=pager.example.dyndns.org
+MQTT_PORT=8883
+MQTT_USER=web
+MQTT_PASSWORD=Passwort-des-MQTT-Benutzers-web
+MQTT_CA=/etc/mosquitto/certs/ca.crt
+```
+
+```bash
+sudo chown root:pi /etc/pager/web.env
+sudo chmod 640 /etc/pager/web.env
+```
+
+Damit der Name aus `MQTT_HOST` am Pi auf den Pi selbst zeigt, in `/etc/hosts` eintragen (falls nicht schon in Schritt 3.3 geschehen):
+
+```text
+127.0.0.1 pager.example.dyndns.org
+```
 
 **Backend als Dienst** (`/etc/systemd/system/pager-web.service`). `pi` und `/home/pi` durch deinen Benutzernamen ersetzen, neuere Raspberry-Pi-OS-Versionen haben keinen Standardbenutzer `pi` mehr:
 

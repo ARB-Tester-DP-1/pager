@@ -2,14 +2,15 @@
 
 ## Automatisch bei jedem Push
 
-GitHub Actions ([`.github/workflows/build.yml`](https://github.com/ARB-Tester-DP-1/pager/blob/main/.github/workflows/build.yml)) führt vier Jobs aus:
+GitHub Actions ([`.github/workflows/build.yml`](https://github.com/ARB-Tester-DP-1/pager/blob/main/.github/workflows/build.yml)) führt fünf Jobs aus:
 
 | Job | Prüft |
 |---|---|
 | Firmware (esp32-c3) | Firmware kompiliert für die Variante C3 |
 | Firmware (lilygo-t-sim7080g-s3) | Firmware kompiliert für die Variante LilyGO |
 | Sender (Python) | `sender.py` kompiliert, Kürzen auf 64 Byte UTF-8 funktioniert |
-| Website und Simulator (Tests) | pytest für Website und Simulator |
+| Website und Simulator (Tests) | pytest für Website, Simulator und Rechner; Website-Tests auch mit echtem Mosquitto (Pflicht in CI) und echter Waitress-Instanz |
+| Links in der Dokumentation | relative Links und Anker in allen Markdown-Dateien |
 
 Das Abzeichen oben in der README zeigt den Stand von `main`. Schlägt ein Job fehl, verschickt GitHub eine Mail.
 
