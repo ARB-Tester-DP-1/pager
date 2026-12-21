@@ -74,7 +74,7 @@
 
 <script>
 // Gleiche Regeln wie firmware/src/display.cpp: Kopfzeile + 7 Zeilen à 21 Zeichen, seitenweise blättern
-const BREITE = 21, TEXTZEILEN = 7, MAX = {{ max_text }};
+const BREITE = 21, TEXTZEILEN = 7, MAX = {{ max_text }}, MAXZEILEN = {{ max_zeilen }};
 const art = "{{ art }}";
 const felder = {{ felder | map(attribute=0) | list | tojson }};
 const f = document.getElementById("formular");
@@ -124,8 +124,9 @@ function zeigen() {
     box.append(pre);
   }
   const zz = document.getElementById("zaehler");
-  zz.textContent = `${t.length} von ${MAX} Zeichen, ${anzahl} ${anzahl === 1 ? "Seite" : "Seiten"}`;
-  zz.className = t.length > MAX ? "hoch" : "";
+  zz.textContent = `${t.length} von ${MAX} Zeichen, ${anzahl} ${anzahl === 1 ? "Seite" : "Seiten"}`
+    + (z.length > MAXZEILEN ? ` – zu viele Zeilen (${z.length}, höchstens ${MAXZEILEN})` : "");
+  zz.className = t.length > MAX || z.length > MAXZEILEN ? "hoch" : "";
 }
 f.addEventListener("input", zeigen);
 zeigen();

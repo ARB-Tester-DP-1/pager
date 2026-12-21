@@ -251,3 +251,53 @@ def test_k5_falsche_typen_im_status_auch_aus_altdaten(umgebung):
 def test_b1_kaputte_quittung_wirft_nicht(umgebung, nutzlast):
     _, _, db = umgebung
     pager_app.verarbeite_eingang(db, "pager/p01/ack", nutzlast)   # darf keine Ausnahme werfen
+
+
+# --------------------------------------------------------------------------- K1 Nachsenden nach Neustart
+def _wartet(db, text, gesendet, quittiert=None):
+    msg_id, _ = pager_app.meldung_anlegen(db, "p01", "normal", text, "anna")
+    with pager_app.db_verbinden(db) as con:
+        con.execute("UPDATE nachrichten SET gesendet = ?, quittiert = ? WHERE msg_id = ?",
+                    (gesendet, quittiert, msg_id))
+    return msg_id
+
+
+def test_k1_nachsenden_auswahl(umgebung):
+    _, _, db = umgebung
+    jetzt_utc = pager_app.dt.datetime.now(pager_app.dt.timezone.utc)
+    vor = lambda minuten, stunden_versatz: (jetzt_utc - pager_app.dt.timedelta(minutes=minuten)).astimezone(
+        pager_app.dt.timezone(pager_app.dt.timedelta(hours=stunden_versatz))).isoformat(timespec="seconds")
+    sommer_5 = _wartet(db, "5 min alt, Sommerzeit", vor(5, 2))     # als Text „später“ als jetzt in Winterzeit
+    winter_50 = _wartet(db, "50 min alt, UTC", vor(50, 0))          # als Text „früher“, ist aber zu alt
+    quittiert = _wartet(db, "schon quittiert", vor(2, 1), quittiert=vor(1, 1))
+    bis = pager_app.letzte_rowid(db)
+    nach_start = _wartet(db, "nach dem Start angelegt", vor(0, 1))
+    raus = [z["msg_id"] for z in pager_app.wartende_uebernehmen(db, bis)]
+    assert raus == [sommer_5]
+    assert zeile(db, winter_50)["zustand"] == "fehler"
+    assert zeile(db, quittiert)["zustand"] == "gesendet"
+    assert zeile(db, nach_start)["zustand"] == "wartet"
+
+
+# --------------------------------------------------------------------------- K9 Zeilenzahl
+def test_k9_zu_viele_displayzeilen_abgelehnt(umgebung):
+    app, mqtt, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    fw = int(re.search(r"MAX_ZEILEN\s*=\s*(\d+)", (FIRMWARE.parent / "display.cpp").read_text()).group(1))
+    assert pager_app.MAX_DISPLAY_ZEILEN == fw                  # gleiche Grenze wie die Firmware
+    zu_viel = "\n".join("x" for _ in range(fw + 1))               # 33 Zeilen, nur 65 Zeichen
+    r = c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": zu_viel,
+                                "csrf": csrf(c, "/")}, follow_redirects=True)
+    assert "Displayzeilen" in r.get_data(as_text=True) and mqtt.gesendet == []
+    genau = "\n".join("x" for _ in range(fw))
+    c.post("/senden", data={"geraet": "p01", "prio": "normal", "text": genau, "csrf": csrf(c, "/")})
+    assert len(mqtt.gesendet) == 1
+
+
+def test_k9_umbruch_wie_im_simulator():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools" / "simulator"))
+    import pager_sim
+    for text in ["Ein ganz langer Satz mit vielen Wörtern, der umbrechen muss", "a\n\nb  c\n" + "x" * 50,
+                 "B4 Brand 4\nMusterstraße 1 Einfamilienhaus"]:
+        assert pager_app.display_zeilen(text) == pager_sim.display_zeilen(text)

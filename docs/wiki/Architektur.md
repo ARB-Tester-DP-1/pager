@@ -121,9 +121,9 @@ sequenceDiagram
 
 | Fehler | Was der Pager tut | Was die Website zeigt |
 |---|---|---|
-| Kein Mobilfunknetz | Symbol „kein LTE“, Funk bleibt aktiv, Quittungen werden zwischengespeichert | Nachricht „gesendet“, nicht „zugestellt“ |
+| Kein Mobilfunknetz | Symbol „kein LTE“, Funk bleibt aktiv, Quittungen werden zwischengespeichert *(geplant, [#23](https://github.com/ARB-Tester-DP-1/pager/issues/23))* | Meldung „offen“, nicht „quittiert“ |
 | Server nicht erreichbar | Neuverbindung mit wachsendem Abstand | – (Server aus) |
-| Funksendeeinheit aus | merkt nichts, LTE funktioniert weiter | Warnung: `sender/status` veraltet |
+| Funksendeeinheit aus | merkt nichts, LTE funktioniert weiter | *(geplant)* Warnung: `sender/status` veraltet; heute keine Anzeige |
 | Akku unter 3,4 V | Warnung im Display, Status an Server | Akku-Warnung beim Gerät |
 | Akku unter 3,2 V | Modem aus, nur noch Funk, Display „Akku leer“ | Gerät „zuletzt gesehen“ veraltet |
 | Doppelte Nachricht | verworfen | – |

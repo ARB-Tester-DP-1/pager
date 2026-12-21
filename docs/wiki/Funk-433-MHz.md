@@ -85,7 +85,7 @@ Dienst `sender/sender.py` (Python):
 3. Kürzt den Text auf die Funk-Nutzlast (siehe [Funkpaket](#funkpaket)).
 4. Sendet mit langer Präambel, damit der getaktete Empfänger sie erwischt.
 5. Prüft vor jedem Senden die Duty-Cycle-Grenze.
-6. Meldet sich alle 5 min auf `sender/status`.
+6. *(geplant)* Meldet sich alle 5 min auf `sender/status`. Heute gibt es diese Meldung und die Warnung auf der Website noch nicht.
 
 Läuft als systemd-Dienst, damit er nach einem Neustart automatisch startet.
 

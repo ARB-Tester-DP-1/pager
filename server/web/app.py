@@ -131,6 +131,27 @@ def db_anlegen(pfad: str, geraete: list[str]) -> None:
             con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (gid,))
 
 
+DISPLAY_BREITE = 21
+MAX_DISPLAY_ZEILEN = 32     # = MAX_ZEILEN in firmware/src/display.cpp; mehr Zeilen zeigt der Pager nicht
+
+
+def display_zeilen(text: str) -> list[str]:
+    """Wie umbrechen() in firmware/src/display.cpp (und Vorschau/Simulator): 21 Zeichen je Zeile,
+    Umbruch an Leerzeichen, \\n = neue Zeile, leere Absätze ergeben keine Zeile."""
+    zeilen: list[str] = []
+    for absatz in text.replace("\r", "").split("\n"):
+        absatz = absatz.strip()
+        while absatz:
+            n = min(len(absatz), DISPLAY_BREITE)
+            if n < len(absatz):
+                leer = absatz.rfind(" ", 0, n + 1)
+                if leer > 0:
+                    n = leer
+            zeilen.append(absatz[:n])
+            absatz = absatz[n:].strip()
+    return zeilen
+
+
 def text_normalisieren(text: str) -> str:
     """Zeilenumbrüche vereinheitlichen (Browser schicken \\r\\n), Leerzeilen und Ränder entfernen."""
     zeilen = [z.strip() for z in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
@@ -191,15 +212,40 @@ def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None)
 NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
 
 
-def wartende_uebernehmen(pfad: str, max_alter_s: int = NACHSENDEN_MAX_S) -> list[sqlite3.Row]:
-    """Nach einem Neustart: paho hielt „wartet“-Meldungen nur im Speicher, sie sind weg.
-    Ältere als max_alter_s werden „fehler“ (nicht gesendet), jüngere zurückgegeben, um sie
-    mit derselben msg_id erneut zu senden. Doppelt ankommende erkennt der Pager an der msg_id."""
-    grenze = (dt.datetime.now().astimezone() - dt.timedelta(seconds=max_alter_s)).isoformat(timespec="seconds")
+def letzte_rowid(pfad: str) -> int:
     with db_verbinden(pfad) as con:
-        con.execute("UPDATE nachrichten SET zustand = 'fehler' WHERE zustand = 'wartet' AND gesendet < ?",
-                    (grenze,))
-        return con.execute("SELECT * FROM nachrichten WHERE zustand = 'wartet' ORDER BY msg_id").fetchall()
+        return con.execute("SELECT COALESCE(MAX(rowid), 0) FROM nachrichten").fetchone()[0]
+
+
+def wartende_uebernehmen(pfad: str, bis_rowid: int,
+                         max_alter_s: int = NACHSENDEN_MAX_S) -> list[sqlite3.Row]:
+    """Nach einem Neustart: paho hielt „wartet“-Meldungen nur im Speicher, sie sind weg.
+
+    Betrachtet nur Meldungen, die VOR dem Start dieses Prozesses angelegt wurden (rowid bis
+    bis_rowid; neuere sendet die laufende Website selbst) und die noch nicht quittiert sind (dann kam sie ja an).
+    Ältere als max_alter_s werden „fehler“ (nicht gesendet), jüngere zurückgegeben, um sie mit
+    derselben msg_id erneut zu senden. Doppelt ankommende erkennt der Pager an der msg_id.
+    Zeiten werden als Zeitpunkte verglichen, nicht als Text, damit die Zeitumstellung nicht stört."""
+    jetzt_ = dt.datetime.now(dt.timezone.utc)
+    nachsenden, zu_alt = [], []
+    with db_verbinden(pfad) as con:
+        for z in con.execute("SELECT * FROM nachrichten WHERE zustand = 'wartet' AND rowid <= ? "
+                             "ORDER BY msg_id", (bis_rowid,)):
+            try:
+                angelegt = dt.datetime.fromisoformat(z["gesendet"])
+                if angelegt.tzinfo is None:
+                    angelegt = angelegt.astimezone()          # alte Einträge ohne Zeitzone: Ortszeit
+            except (TypeError, ValueError):
+                zu_alt.append(z["msg_id"])
+                continue
+            if z["quittiert"]:
+                con.execute("UPDATE nachrichten SET zustand = 'gesendet' WHERE msg_id = ?", (z["msg_id"],))
+            elif (jetzt_ - angelegt).total_seconds() > max_alter_s:
+                zu_alt.append(z["msg_id"])
+            else:
+                nachsenden.append(z)
+        con.executemany("UPDATE nachrichten SET zustand = 'fehler' WHERE msg_id = ?", [(m,) for m in zu_alt])
+    return nachsenden
 
 
 def zustand_setzen(pfad: str, msg_id: str, zustand: str) -> None:
@@ -377,6 +423,7 @@ class MqttBruecke:
         self._frueh: dict[int, float] = {}     # PUBACKs, die vor dem Eintrag in _mids ankamen
         self._lock = threading.Lock()          # nur für _mids/_frueh, NIE während client.publish()
         self._erstes_verbinden = True
+        self._bis_rowid = letzte_rowid(db_pfad)          # nur Meldungen von vor dem Start nachsenden
 
     def start(self) -> None:
         host = os.getenv("MQTT_HOST", "127.0.0.1")
@@ -401,7 +448,7 @@ class MqttBruecke:
             threading.Thread(target=self._nachsenden, daemon=True).start()
 
     def _nachsenden(self) -> None:
-        for z in wartende_uebernehmen(self.db_pfad):
+        for z in wartende_uebernehmen(self.db_pfad, self._bis_rowid):
             einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None
             print(f"Sende {z['msg_id']} nach Neustart erneut", file=sys.stderr)
             self.publish(f"pager/{z['geraet']}/alarm",
@@ -715,6 +762,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                     vorschlaege[k].append(e[k])
         return render_template("senden.html", geraete=geraete, letzte=letzte, max_text=MAX_TEXT,
                                felder=EINSATZ_FELDER, vorschlaege=vorschlaege,
+                               max_zeilen=MAX_DISPLAY_ZEILEN,
                                art="einsatz" if request.args.get("art") == "einsatz" else "frei",
                                status=geraete_status())
 
@@ -741,6 +789,9 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
             flash("Einsatzmeldung braucht mindestens Stufe und Ort", "fehler")
         elif not text or len(text) > MAX_TEXT:
             flash(f"Text muss 1 bis {MAX_TEXT} Zeichen haben (jetzt {len(text)})", "fehler")
+        elif len(display_zeilen(text)) > MAX_DISPLAY_ZEILEN:
+            flash(f"Text ergibt {len(display_zeilen(text))} Displayzeilen, der Pager zeigt höchstens "
+                  f"{MAX_DISPLAY_ZEILEN}. Bitte weniger Zeilenumbrüche verwenden.", "fehler")
         else:
             # Erst speichern (eigene ID für jeden Versuch), dann senden
             msg_id, zeit = meldung_anlegen(app.config["DB"], geraet, prio, text, session["benutzer"], einsatz)
