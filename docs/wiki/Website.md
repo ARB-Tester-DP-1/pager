@@ -30,9 +30,9 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 | offen | der Broker hat die Meldung angenommen (PUBACK), der Pager hat noch nicht quittiert |
 | quittiert | Quittung vom Pager ist da, mit Zeit und Weg |
 
-Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“. Nachgesendet werden nach einem Neustart nur Meldungen, die vor dem Start angelegt und noch nicht quittiert wurden; das Alter wird als Zeitpunkt verglichen, damit die Zeitumstellung nicht stört.
+Nach dem Senden wartet die Website bis zu 1 s auf die Bestätigung des Brokers. Nur dann meldet sie „Gesendet“, sonst „Übergeben, warte auf Bestätigung“. Nachgesendet werden nach einem Neustart nur Meldungen, die vor dem Start angelegt und noch nicht quittiert wurden; das Alter wird als Zeitpunkt verglichen, damit die Zeitumstellung nicht stört. Liegt eine Meldung mehr als 2 min „in der Zukunft“, stimmte die Uhr nicht (der Pi hat keine Uhrenbatterie); sie wird dann nicht nachgesendet, sondern „nicht gesendet“. Der Dienst startet deshalb erst nach dem Zeitabgleich (`time-sync.target`).
 
-**Kaputte Daten vom Pager:** Quittungen und Status werden geprüft (Größe bis 2 KB, `msg_id` im Format `JJJJMMTT-NNNN`, nur bekannte Statusfelder mit passendem Typ). Ungültiges wird protokolliert und verworfen. Ein Fehler beim Verarbeiten beendet nie die MQTT-Verbindung; schlägt das Speichern einer Broker-Bestätigung fehl, wird es wiederholt. Die Anzeige „Broker verbunden“ prüft auch, ob der MQTT-Thread noch läuft.
+**Kaputte Daten vom Pager:** Quittungen und Status werden geprüft (Größe bis 2 KB, `msg_id` im Format `JJJJMMTT-NNNN`, nur bekannte Statusfelder mit passendem Typ). Ungültiges wird protokolliert und verworfen. Ein Fehler beim Verarbeiten beendet nie die MQTT-Verbindung; ist die Datenbank kurz gesperrt, werden das Speichern einer Broker-Bestätigung, einer Quittung oder eines Status und das Nachsenden nach dem Start wiederholt (bis gut 8 min). Nur kaputte Daten werden verworfen. Die Anzeige „Broker verbunden“ prüft auch, ob der MQTT-Thread noch läuft.
 
 **Status vom Broker gespeichert (retain):** Beim Verbinden liefert der Broker den zuletzt gespeicherten Status jedes Pagers. Die Werte (Akku usw.) werden übernommen, „zuletzt gesehen“ ändert sich dadurch aber nicht. Sonst stünde ein seit Wochen stiller Pager nach jedem Neustart der Website eine Stunde lang auf „online“.
 
@@ -98,12 +98,12 @@ python -m pytest server/web/tests     # Tests
 |---|---|
 | Passwörter | nur als Hash (Werkzeug, PBKDF2/scrypt) |
 | CSRF | Token in jedem Formular, Vergleich mit `compare_digest` |
-| Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS. Jede Anmeldung bekommt einen Eintrag in `sitzungen`; Abmelden löscht ihn, ein Passwortwechsel beendet alle anderen Sitzungen des Benutzers, nach 12 h ist man abgemeldet. Ein kopiertes Cookie gilt danach nicht mehr |
+| Sitzung | HttpOnly, SameSite=Lax, Secure hinter HTTPS. Jede Anmeldung bekommt einen Eintrag in `sitzungen`; Abmelden löscht ihn, ein Passwortwechsel beendet alle anderen Sitzungen des Benutzers (auch eine, deren Login gerade parallel läuft), nach 12 h ist man abgemeldet. Ein kopiertes Cookie gilt danach nicht mehr |
 | Weiterleitung nach Login | nur auf eigene Pfade aus einer festen Zeichenauswahl (kein Tab, CR, LF, `\`, kein `//` am Anfang) |
 | Anfragegröße | höchstens 64 KB (HTTP 413) |
 | Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
-| Passwort ändern | nur mit dem bisherigen Passwort |
-| Passwortraten | jeder Versuch zählt schon vor der Prüfung (auch parallele), Benutzername auf 64 Zeichen gekürzt; nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
+| Passwort ändern | nur mit dem bisherigen Passwort; falsche Versuche zählen wie beim Login (nach 5: HTTP 429) |
+| Passwortraten | jeder Versuch zählt schon vor der Prüfung (auch parallele), Benutzername auf 64 Zeichen gekürzt; auch unbekannte Namen werden gegen einen Ersatz-Hash geprüft, damit die Antwortzeit nicht verrät, ob es den Namen gibt; nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt, zusätzlich nach 20 Fehlversuchen einer Adresse über alle Namen (vor der Hash-Prüfung, gegen wechselnde Fantasienamen) (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
 | Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
 | Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |
 | Eingehende MQTT-Daten | nur Themen `ack`/`status`, gültige Geräte-IDs, geprüfte Felder und Typen, höchstens 2 KB |

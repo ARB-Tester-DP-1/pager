@@ -1099,7 +1099,10 @@ Damit der Name aus `MQTT_HOST` am Pi auf den Pi selbst zeigt, in `/etc/hosts` ei
 ```ini
 [Unit]
 Description=Pager Website
-After=network-online.target mosquitto.service
+# erst nach dem Zeitabgleich: der Pi hat keine Uhrenbatterie, und das Nachsenden nach dem
+# Start rechnet mit dem Alter der Meldungen
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target mosquitto.service
 
 [Service]
 User=pi
@@ -1112,6 +1115,22 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 ```
+
+```bash
+# time-sync.target gilt erst als erreicht, wenn die Uhr wirklich gestellt ist
+sudo systemctl enable systemd-time-wait-sync
+# Ohne Internet würde das unbegrenzt warten, und die Website startet nicht. Darum begrenzen:
+sudo systemctl edit systemd-time-wait-sync
+```
+
+Im Editor zwischen den Kommentarzeilen eintragen und speichern:
+
+```ini
+[Service]
+TimeoutStartSec=120
+```
+
+Nach spätestens 2 min startet die Website dann auch ohne Zeitabgleich (der Dienst nutzt `Wants`, nicht `Requires`). Geht die Uhr dann deutlich falsch, sendet die Website alte Meldungen nicht nach (siehe Wiki, Website).
 
 ```bash
 sudo systemctl daemon-reload

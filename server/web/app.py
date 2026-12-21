@@ -39,6 +39,7 @@ STATUS_INTERVALL_MIN = 30                          # so oft meldet sich der Page
 OFFLINE_NACH_MIN = 2 * STATUS_INTERVALL_MIN + 5    # zwei verpasste Meldungen = offline
 AKKU_WARNUNG_PCT = 20
 MAX_FEHLVERSUCHE = 5                               # danach Anmeldung gesperrt …
+MAX_FEHL_ADRESSE = 20       # … und je Adresse über alle Namen (wechselnde Fantasienamen, G1)
 SPERRE_S = 15 * 60                                 # … für 15 Minuten
 SITZUNG_S = 12 * 3600       # Anmeldung gilt höchstens 12 h
 MAX_ANFRAGE = 64 * 1024     # Byte je Anfrage; Formulare sind viel kleiner
@@ -209,6 +210,7 @@ def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None)
     return json.dumps(daten, ensure_ascii=False)
 
 
+ZUKUNFT_TOLERANZ_S = 120  # so weit darf eine Meldung „in der Zukunft“ liegen (Uhr leicht verstellt)
 NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
 
 
@@ -240,7 +242,9 @@ def wartende_uebernehmen(pfad: str, bis_rowid: int,
                 continue
             if z["quittiert"]:
                 con.execute("UPDATE nachrichten SET zustand = 'gesendet' WHERE msg_id = ?", (z["msg_id"],))
-            elif (jetzt_ - angelegt).total_seconds() > max_alter_s:
+            elif not -ZUKUNFT_TOLERANZ_S <= (jetzt_ - angelegt).total_seconds() <= max_alter_s:
+                # zu alt, oder deutlich „aus der Zukunft“: dann stimmte die Uhr nicht (Pi ohne
+                # Uhrenbatterie nach Stromausfall), und das Alter ist unbekannt
                 zu_alt.append(z["msg_id"])
             else:
                 nachsenden.append(z)
@@ -320,6 +324,12 @@ def benutzer_entfernen(pfad: str, name: str, ausfuehrender: str) -> None:
         con.execute("DELETE FROM sitzungen WHERE name = ?", (name,))
 
 
+@functools.lru_cache(maxsize=1)
+def ersatz_hash() -> str:
+    """Fester Hash für unbekannte Namen, damit die Prüfung gleich lange dauert."""
+    return generate_password_hash(secrets.token_hex(16))
+
+
 def sichere_weiterleitung(ziel: str | None) -> str:
     """Nur eigene Pfade. Browser entfernen Tab/CR/LF und lesen \\ wie /, daher nur eine feste
     Zeichenauswahl erlauben; „//“ am Anfang wäre ein fremder Host."""
@@ -390,6 +400,13 @@ def alter_text(minuten: float | None) -> str:
 
 
 # --------------------------------------------------------------------------- MQTT
+MAX_WIEDERHOLUNGEN = 20     # bei gesperrter Datenbank: 0,2 s, 0,4 s, … bis 30 s, zusammen gut 8 min
+
+
+def _wartezeit(versuch: int) -> float:
+    return min(2 ** versuch * 0.2, 30)
+
+
 class MqttBruecke:
     """Verbindet die Website mit dem Broker.
 
@@ -448,7 +465,19 @@ class MqttBruecke:
             threading.Thread(target=self._nachsenden, daemon=True).start()
 
     def _nachsenden(self) -> None:
-        for z in wartende_uebernehmen(self.db_pfad, self._bis_rowid):
+        """Läuft einmal nach dem Start in einem eigenen Thread. Ist die Datenbank gesperrt,
+        wird die Auswahl wiederholt (sonst blieben Meldungen für immer auf „wartet“)."""
+        for versuch in range(MAX_WIEDERHOLUNGEN + 1):
+            try:
+                auswahl = wartende_uebernehmen(self.db_pfad, self._bis_rowid)
+                break
+            except sqlite3.OperationalError:
+                print(f"Nachsenden: Datenbank gesperrt (Versuch {versuch + 1})", file=sys.stderr)
+                time.sleep(_wartezeit(versuch))
+        else:
+            print("Nachsenden aufgegeben: Datenbank dauerhaft gesperrt", file=sys.stderr)
+            return
+        for z in auswahl:
             einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None
             print(f"Sende {z['msg_id']} nach Neustart erneut", file=sys.stderr)
             self.publish(f"pager/{z['geraet']}/alarm",
@@ -463,12 +492,24 @@ class MqttBruecke:
     def _on_message(self, client, userdata, msg):
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
+        self._eingang_speichern(msg.topic, bytes(msg.payload), bool(msg.retain))
+
+    def _eingang_speichern(self, topic: str, payload: bytes, retained: bool, versuch: int = 0) -> None:
         try:
-            verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
+            verarbeite_eingang(self.db_pfad, topic, payload, retained=retained)
+        except sqlite3.OperationalError:
+            # Datenbank gesperrt o. Ä.: Die Daten sind gültig, paho bestätigt sie aber gleich beim
+            # Broker, der sie dann löscht. Also selbst wiederholen, statt sie zu verlieren.
+            print(f"{topic}: Datenbank nicht verfügbar (Versuch {versuch + 1})", file=sys.stderr)
+            if versuch < MAX_WIEDERHOLUNGEN:
+                t = threading.Timer(_wartezeit(versuch), self._eingang_speichern,
+                                    (topic, payload, retained, versuch + 1))
+                t.daemon = True
+                t.start()
         except Exception:                                       # noqa: BLE001
             # Nie den paho-Thread beenden. Kaputte Daten werden protokolliert und verworfen;
             # sonst stellt der Broker eine kaputte Quittung nach jedem Neustart erneut zu.
-            print(f"Fehler beim Verarbeiten von {msg.topic!r}:", file=sys.stderr)
+            print(f"Fehler beim Verarbeiten von {topic!r}:", file=sys.stderr)
             traceback.print_exc()
 
     def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
@@ -489,8 +530,8 @@ class MqttBruecke:
         except Exception:                                       # noqa: BLE001
             print(f"Bestätigung für {msg_id} nicht gespeichert (Versuch {versuch + 1}):", file=sys.stderr)
             traceback.print_exc()
-            if versuch < 20:
-                t = threading.Timer(min(2 ** versuch * 0.2, 30), self._bestaetigen, (msg_id, versuch + 1))
+            if versuch < MAX_WIEDERHOLUNGEN:
+                t = threading.Timer(_wartezeit(versuch), self._bestaetigen, (msg_id, versuch + 1))
                 t.daemon = True
                 t.start()
 
@@ -689,7 +730,7 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
     fehlversuche: dict[tuple[str, str], list[float]] = {}
     fehl_lock = threading.Lock()
 
-    def versuch_anmelden(schluessel) -> bool:
+    def versuch_anmelden(schluessel, grenze: int = MAX_FEHLVERSUCHE) -> bool:
         """Zählt den Versuch VOR der Passwortprüfung (sonst prüfen parallele Anfragen mehr als
         MAX_FEHLVERSUCHE). Gibt False zurück, wenn gesperrt. Bei Erfolg wird der Zähler gelöscht."""
         jetzt_ = time.monotonic()
@@ -698,11 +739,18 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 for k in [k for k, v in fehlversuche.items() if not v or jetzt_ - v[-1] >= SPERRE_S]:
                     del fehlversuche[k]
             zeiten = [t for t in fehlversuche.get(schluessel, []) if jetzt_ - t < SPERRE_S]
-            if len(zeiten) >= MAX_FEHLVERSUCHE:
+            if len(zeiten) >= grenze:
                 fehlversuche[schluessel] = zeiten
                 return False
             fehlversuche[schluessel] = zeiten + [jetzt_]
             return True
+
+    def versuch_zuruecknehmen(schluessel) -> None:
+        """Erfolgreicher Versuch: den zuletzt vorgemerkten Eintrag wieder entfernen."""
+        with fehl_lock:
+            zeiten = fehlversuche.get(schluessel)
+            if zeiten:
+                zeiten.pop()
 
     @app.context_processor
     def vorlagen_daten():
@@ -716,20 +764,31 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         if request.method == "POST":
             name = request.form.get("name", "")[:64]          # lange Namen nicht im Speicher halten
             schluessel = (request.remote_addr or "?", name.lower())
-            if not versuch_anmelden(schluessel):
+            adresse = (request.remote_addr or "?", "*")     # alle Namen dieser Adresse zusammen
+            if not versuch_anmelden(adresse, MAX_FEHL_ADRESSE) or not versuch_anmelden(schluessel):
                 flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
                 return render_template("login.html"), 429
             zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
                 if BENUTZERNAME.fullmatch(name) else None
-            if zeile and check_password_hash(zeile["pw_hash"], request.form.get("passwort", "")):
+            # Auch bei unbekanntem Namen einen Hash prüfen, sonst verrät die Antwortzeit, ob es
+            # den Namen gibt (F7)
+            pw_hash = zeile["pw_hash"] if zeile else ersatz_hash()
+            token = secrets.token_urlsafe(32)
+            angelegt = 0
+            if check_password_hash(pw_hash, request.form.get("passwort", "")) and zeile:
+                db().execute("DELETE FROM sitzungen WHERE erstellt < ?", (time.time() - SITZUNG_S,))
+                # Sitzung nur anlegen, wenn das Passwort seit der Prüfung nicht geändert wurde (F5):
+                # Prüfen und Einfügen in einer Anweisung, ein Passwortwechsel löscht danach alle
+                angelegt = db().execute(
+                    "INSERT INTO sitzungen(token, name, erstellt) SELECT ?, ?, ? "
+                    "WHERE EXISTS (SELECT 1 FROM benutzer WHERE name = ? AND pw_hash = ?)",
+                    (token, name, time.time(), name, pw_hash)).rowcount
+                db().commit()
+            if angelegt:
+                versuch_zuruecknehmen(adresse)               # nur diesen Versuch, nicht alle
                 with fehl_lock:
                     fehlversuche.pop(schluessel, None)
                 session.clear()
-                token = secrets.token_urlsafe(32)
-                db().execute("DELETE FROM sitzungen WHERE erstellt < ?", (time.time() - SITZUNG_S,))
-                db().execute("INSERT INTO sitzungen(token, name, erstellt) VALUES (?, ?, ?)",
-                             (token, name, time.time()))
-                db().commit()
                 session.permanent = True                      # Cookie mit Ablaufzeit
                 session["benutzer"] = name
                 session["sid"] = token
@@ -929,7 +988,16 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         zeile = con.execute("SELECT pw_hash FROM benutzer WHERE name = ?",
                             (session["benutzer"],)).fetchone()
         neu = request.form.get("neu", "")
-        if not check_password_hash(zeile["pw_hash"], request.form.get("alt", "")):
+        # gleicher Zähler wie beim Login: auch hier lässt sich sonst das Passwort erraten (F6)
+        schluessel = (request.remote_addr or "?", session["benutzer"].lower())
+        if not versuch_anmelden(schluessel):
+            flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
+            return benutzer(), 429
+        alt_ok = check_password_hash(zeile["pw_hash"], request.form.get("alt", ""))
+        if alt_ok:
+            with fehl_lock:
+                fehlversuche.pop(schluessel, None)
+        if not alt_ok:
             flash("Bisheriges Passwort ist falsch", "fehler")
         elif neu != request.form.get("neu2", ""):
             flash("Neue Passwörter stimmen nicht überein", "fehler")

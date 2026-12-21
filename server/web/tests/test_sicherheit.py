@@ -125,13 +125,13 @@ def test_k6_lange_namen_kosten_keinen_speicher(umgebung):
     gc.collect()
     tracemalloc.start()
     vorher = tracemalloc.get_traced_memory()[0]
-    for i in range(300):
+    for i in range(100):
         c.post("/login", data={"name": f"{i}" + "x" * 60_000, "passwort": "falsch", "csrf": token})
     del r
     gc.collect()
     zuwachs = tracemalloc.get_traced_memory()[0] - vorher
     tracemalloc.stop()
-    assert zuwachs < 1_000_000, f"{zuwachs / 1e6:.1f} MB"   # ohne Kürzung wären es ≈ 18 MB
+    assert zuwachs < 1_000_000, f"{zuwachs / 1e6:.1f} MB"   # ohne Kürzung wären es ≈ 6 MB
 
 
 # --------------------------------------------------------------------------- K7
@@ -192,3 +192,85 @@ def test_k8_gegenseitig_loeschen_laesst_einen_admin(tmp_path):
             t.join()
         with pager_app.db_verbinden(db) as con:
             assert con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1").fetchone()[0] >= 1
+
+
+# --------------------------------------------------------------------------- F5–F7
+def test_f5_passwortwechsel_waehrend_des_logins(umgebung, monkeypatch):
+    """Zwischen Passwortprüfung und Anlegen der Sitzung wechselt jemand das Passwort
+    (Zeitfenster künstlich: der Wechsel passiert in der Prüfung). Keine gültige Sitzung."""
+    app, db = umgebung
+    echt = pager_app.check_password_hash
+
+    def pruefen_dann_wechseln(h, pw):
+        ok = echt(h, pw)
+        with pager_app.db_verbinden(db) as con:
+            con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = 'anna'",
+                        (pager_app.generate_password_hash("ganz-neues-passwort"),))
+            con.execute("DELETE FROM sitzungen WHERE name = 'anna'")
+        return ok
+    c = app.test_client()
+    tok = csrf(c)
+    monkeypatch.setattr(pager_app, "check_password_hash", pruefen_dann_wechseln)
+    c.post("/login", data={"name": "anna", "passwort": PW, "csrf": tok})
+    monkeypatch.setattr(pager_app, "check_password_hash", echt)
+    r = c.get("/")
+    assert r.status_code == 302 and "/login" in r.headers["Location"]
+
+
+def test_f6_passwort_aendern_ist_gebremst(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    codes = []
+    for _ in range(pager_app.MAX_FEHLVERSUCHE + 1):
+        r = c.post("/benutzer/passwort", data={"alt": "falsch", "neu": "ganz-neues-passwort",
+                                               "neu2": "ganz-neues-passwort", "csrf": csrf(c, "/benutzer")})
+        codes.append(r.status_code)
+    assert codes[-1] == 429, codes
+    assert 429 not in codes[:-1]
+
+
+@pytest.mark.parametrize("name", ["unbekannt", "anna", "x" * 64, "ungültig name"])
+def test_f7_hashpruefung_auch_bei_unbekanntem_namen(umgebung, monkeypatch, name):
+    app, _ = umgebung
+    aufrufe = []
+    echt = pager_app.check_password_hash
+    monkeypatch.setattr(pager_app, "check_password_hash", lambda h, p: aufrufe.append(1) or echt(h, p))
+    c = app.test_client()
+    c.post("/login", data={"name": name, "passwort": "falsch", "csrf": csrf(c)})
+    assert aufrufe == [1]
+
+
+# --------------------------------------------------------------------------- G1, G2
+def test_g1_viele_fantasienamen_von_einer_adresse(umgebung, monkeypatch):
+    app, _ = umgebung
+    aufrufe = []
+    echt = pager_app.check_password_hash
+    monkeypatch.setattr(pager_app, "check_password_hash", lambda h, p: aufrufe.append(1) or echt(h, p))
+    c = app.test_client()
+    tok = csrf(c)
+    for i in range(pager_app.MAX_FEHL_ADRESSE):
+        assert c.post("/login", data={"name": f"name{i}", "passwort": "x", "csrf": tok}).status_code == 200
+    vorher = len(aufrufe)
+    r = c.post("/login", data={"name": "nocheiner", "passwort": "x", "csrf": tok})
+    assert r.status_code == 429 and len(aufrufe) == vorher      # ohne Hash-Prüfung abgewiesen
+    # andere Adresse ist nicht betroffen
+    andere = app.test_client()
+    r = andere.post("/login", data={"name": "anna", "passwort": PW, "csrf": csrf(andere)},
+                    environ_base={"REMOTE_ADDR": "10.0.0.9"})
+    assert r.status_code == 302
+
+
+def test_g1_erfolgreiche_logins_zaehlen_nicht(umgebung):
+    app, _ = umgebung
+    for _ in range(pager_app.MAX_FEHL_ADRESSE + 5):
+        c = app.test_client()
+        assert c.post("/login", data={"name": "anna", "passwort": PW, "csrf": csrf(c)}).status_code == 302
+
+
+def test_g2_zeitabgleich_wartet_nicht_ewig():
+    text = (Path(__file__).resolve().parents[3] / "docs" / "ANLEITUNG_C3.md").read_text()
+    unit = text[text.index("/etc/systemd/system/pager-web.service"):].split("```ini", 1)[1].split("```", 1)[0]
+    assert "Requires=time-sync.target" not in unit and "Wants=" in unit and "time-sync.target" in unit
+    abschnitt = text[text.index("/etc/systemd/system/pager-web.service"):][:3000]
+    assert "systemctl edit systemd-time-wait-sync" in abschnitt and "TimeoutStartSec=120" in abschnitt

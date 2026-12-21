@@ -301,3 +301,24 @@ def test_k9_umbruch_wie_im_simulator():
     for text in ["Ein ganz langer Satz mit vielen Wörtern, der umbrechen muss", "a\n\nb  c\n" + "x" * 50,
                  "B4 Brand 4\nMusterstraße 1 Einfamilienhaus"]:
         assert pager_app.display_zeilen(text) == pager_sim.display_zeilen(text)
+
+
+def test_f4_zeitstempel_in_der_zukunft_wird_nicht_nachgesendet(umgebung):
+    """Pi ohne Uhrenbatterie: nach einem Stromausfall geht die Uhr nach, ältere Meldungen
+    sehen dann „aus der Zukunft“ aus. Deutlich negatives Alter ist kein Grund nachzusenden."""
+    _, _, db = umgebung
+    jetzt_utc = pager_app.dt.datetime.now(pager_app.dt.timezone.utc)
+    zukunft = _wartet(db, "30 min in der Zukunft", (jetzt_utc + pager_app.dt.timedelta(minutes=30))
+                      .astimezone().isoformat(timespec="seconds"))
+    knapp = _wartet(db, "1 min in der Zukunft (Uhr leicht verstellt)",
+                    (jetzt_utc + pager_app.dt.timedelta(minutes=1)).astimezone().isoformat(timespec="seconds"))
+    raus = [z["msg_id"] for z in pager_app.wartende_uebernehmen(db, pager_app.letzte_rowid(db))]
+    assert raus == [knapp]
+    assert zeile(db, zukunft)["zustand"] == "fehler"
+
+
+def test_f4_dienst_startet_erst_nach_zeitabgleich():
+    text = (Path(__file__).resolve().parents[3] / "docs" / "ANLEITUNG_C3.md").read_text()
+    unit = text[text.index("/etc/systemd/system/pager-web.service"):].split("```ini", 1)[1].split("```", 1)[0]
+    assert "time-sync.target" in unit
+    assert "systemd-time-wait-sync" in text
