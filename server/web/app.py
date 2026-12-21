@@ -173,6 +173,27 @@ def meldung_anlegen(pfad: str, geraet: str, prio: str, text: str, absender: str,
     return msg_id, zeit
 
 
+def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None) -> str:
+    daten = {"msg_id": msg_id, "time": zeit, "prio": prio, "text": text}
+    if einsatz:
+        daten["einsatz"] = einsatz
+    return json.dumps(daten, ensure_ascii=False)
+
+
+NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
+
+
+def wartende_uebernehmen(pfad: str, max_alter_s: int = NACHSENDEN_MAX_S) -> list[sqlite3.Row]:
+    """Nach einem Neustart: paho hielt „wartet“-Meldungen nur im Speicher, sie sind weg.
+    Ältere als max_alter_s werden „fehler“ (nicht gesendet), jüngere zurückgegeben, um sie
+    mit derselben msg_id erneut zu senden. Doppelt ankommende erkennt der Pager an der msg_id."""
+    grenze = (dt.datetime.now().astimezone() - dt.timedelta(seconds=max_alter_s)).isoformat(timespec="seconds")
+    with db_verbinden(pfad) as con:
+        con.execute("UPDATE nachrichten SET zustand = 'fehler' WHERE zustand = 'wartet' AND gesendet < ?",
+                    (grenze,))
+        return con.execute("SELECT * FROM nachrichten WHERE zustand = 'wartet' ORDER BY msg_id").fetchall()
+
+
 def zustand_setzen(pfad: str, msg_id: str, zustand: str) -> None:
     assert zustand in ZUSTAENDE
     with db_verbinden(pfad) as con:
@@ -303,7 +324,9 @@ class MqttBruecke:
         self.client.on_publish = self._on_publish
         self.client.reconnect_delay_set(1, 60)
         self._mids: dict[int, str] = {}        # MQTT-Paket-ID → msg_id, bis der Broker bestätigt
-        self._lock = threading.Lock()
+        self._frueh: dict[int, float] = {}     # PUBACKs, die vor dem Eintrag in _mids ankamen
+        self._lock = threading.Lock()          # nur für _mids/_frueh, NIE während client.publish()
+        self._erstes_verbinden = True
 
     def start(self) -> None:
         host = os.getenv("MQTT_HOST", "127.0.0.1")
@@ -311,12 +334,29 @@ class MqttBruecke:
         self.client.connect_async(host, port, keepalive=60)
         self.client.loop_start()
 
+    def stoppen(self) -> None:
+        self.client.loop_stop()
+        self.client.disconnect()
+
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code.is_failure:
             print("MQTT abgelehnt:", reason_code, file=sys.stderr)
             return
         client.subscribe([("pager/+/ack", 1), ("pager/+/status", 0)])
         self.verbunden.set()
+        if self._erstes_verbinden:
+            # Nur nach dem Start des Prozesses. Bei späterem Neuverbinden sendet paho seine
+            # Warteschlange selbst nach; ein zweites Senden wäre überflüssig.
+            self._erstes_verbinden = False
+            threading.Thread(target=self._nachsenden, daemon=True).start()
+
+    def _nachsenden(self) -> None:
+        for z in wartende_uebernehmen(self.db_pfad):
+            einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None
+            print(f"Sende {z['msg_id']} nach Neustart erneut", file=sys.stderr)
+            self.publish(f"pager/{z['geraet']}/alarm",
+                         nutzlast(z["msg_id"], z["gesendet"], z["prio"], z["text"], einsatz),
+                         qos=1, msg_id=z["msg_id"], warten_s=0)
 
     def _on_message(self, client, userdata, msg):
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
@@ -324,21 +364,42 @@ class MqttBruecke:
         verarbeite_eingang(self.db_pfad, msg.topic, msg.payload, retained=bool(msg.retain))
 
     def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
+        # Läuft im paho-Thread, während paho seine eigene Sperre (_out_message_mutex) hält.
         with self._lock:
             msg_id = self._mids.pop(mid, None)
+            if msg_id is None:
+                # PUBACK kam vor dem Eintrag in publish() an; merken, publish() bestätigt dann
+                self._frueh[mid] = time.monotonic()
         if msg_id:
             zustellung_bestaetigt(self.db_pfad, msg_id)
 
-    def publish(self, topic: str, payload: str, qos: int = 1, msg_id: str | None = None) -> str:
-        """Gibt zurück: „unterwegs“ (an den Broker gegeben), „warteschlange“ (keine Verbindung,
-        paho sendet nach dem Neuverbinden selbst nach) oder „fehler“."""
+    def publish(self, topic: str, payload: str, qos: int = 1, msg_id: str | None = None,
+                warten_s: float = 1.0) -> str:
+        """Gibt zurück: „bestaetigt“ (Broker hat innerhalb von warten_s mit PUBACK bestätigt),
+        „unterwegs“ (übergeben, Bestätigung steht noch aus), „warteschlange“ (keine Verbindung,
+        paho sendet nach dem Neuverbinden selbst nach, solange die Website läuft) oder „fehler“."""
         import paho.mqtt.client as mqtt
+        # client.publish() OHNE eigene Sperre aufrufen: paho nimmt darin _out_message_mutex,
+        # und der paho-Thread hält genau diese Sperre, während er _on_publish() aufruft, das
+        # auf self._lock wartet. Mit beiden Sperren gleichzeitig hängen sonst beide Threads.
+        info = self.client.publish(topic, payload, qos=qos)
+        frueh = False
         with self._lock:
-            info = self.client.publish(topic, payload, qos=qos)
-            if msg_id and info.rc in (mqtt.MQTT_ERR_SUCCESS, mqtt.MQTT_ERR_NO_CONN):
+            grenze = time.monotonic() - 60
+            for mid in [m for m, t in self._frueh.items() if t < grenze]:
+                del self._frueh[mid]        # alte Einträge ohne msg_id (z. B. QoS 0) verwerfen
+            frueh = self._frueh.pop(info.mid, None) is not None
+            if msg_id and not frueh and info.rc in (mqtt.MQTT_ERR_SUCCESS, mqtt.MQTT_ERR_NO_CONN):
                 self._mids[info.mid] = msg_id
+        if msg_id and frueh:
+            zustellung_bestaetigt(self.db_pfad, msg_id)
         if info.rc == mqtt.MQTT_ERR_SUCCESS:
-            return "unterwegs"
+            if qos > 0 and warten_s > 0:
+                try:
+                    info.wait_for_publish(warten_s)     # bei QoS 1: bis zum PUBACK
+                except (RuntimeError, ValueError):
+                    pass
+            return "bestaetigt" if info.is_published() and qos > 0 else "unterwegs"
         if info.rc == mqtt.MQTT_ERR_NO_CONN:
             return "warteschlange"
         return "fehler"
@@ -551,13 +612,13 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
                 zustand_setzen(app.config["DB"], msg_id, "fehler")
                 flash(f"Broker nicht erreichbar, Meldung {msg_id} wurde nicht gesendet", "fehler")
             else:
-                daten = {"msg_id": msg_id, "time": zeit, "prio": prio, "text": text}
-                if einsatz:
-                    daten["einsatz"] = einsatz
-                ergebnis = bruecke.publish(f"pager/{geraet}/alarm", json.dumps(daten, ensure_ascii=False),
-                                           qos=1, msg_id=msg_id)
-                if ergebnis == "unterwegs":
-                    flash(f"Gesendet an {geraet} ({msg_id})", "ok")
+                ergebnis = bruecke.publish(f"pager/{geraet}/alarm",
+                                           nutzlast(msg_id, zeit, prio, text, einsatz), qos=1, msg_id=msg_id)
+                if ergebnis == "bestaetigt":
+                    flash(f"Gesendet an {geraet} ({msg_id}), vom Broker bestätigt", "ok")
+                elif ergebnis == "unterwegs":
+                    flash(f"Übergeben an den Broker, warte auf Bestätigung ({msg_id}). "
+                          "Stand im Verlauf.", "fehler")
                 elif ergebnis == "warteschlange":
                     flash(f"Verbindung zum Broker gerade unterbrochen: {msg_id} wird nachgesendet, "
                           "sobald sie wieder steht. Stand im Verlauf.", "fehler")
@@ -715,6 +776,24 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
 
 
 # --------------------------------------------------------------------------- Kommandozeile
+def waitress_optionen() -> dict:
+    """Einstellungen für Waitress hinter Nginx.
+
+    Hinter Nginx ist die Gegenstelle immer 127.0.0.1. Ohne diese Einstellungen würde die
+    Login-Sperre deshalb je Benutzername für ALLE gelten, und ein Fremder könnte jeden
+    bekannten Benutzer aussperren. Waitress übernimmt X-Forwarded-For nur von der
+    vertrauenswürdigen Adresse (Nginx) und entfernt den Kopf bei allen anderen.
+    Nginx muss den Kopf ÜBERSCHREIBEN (proxy_set_header X-Forwarded-For $remote_addr),
+    nicht anhängen, sonst könnte der Browser einen eigenen Wert davorsetzen.
+    """
+    return {
+        "threads": 4,
+        "trusted_proxy": os.getenv("TRUSTED_PROXY", "127.0.0.1"),
+        "trusted_proxy_headers": {"x-forwarded-for"},
+        "clear_untrusted_proxy_headers": True,
+    }
+
+
 def main(argv: list[str]) -> int:
     lade_env(HIER / ".env")
     db_pfad = os.getenv("PAGER_DB", str(HIER / "pager.db"))
@@ -736,7 +815,7 @@ def main(argv: list[str]) -> int:
         # MQTT-Client eine feste Client-ID mit persistenter Sitzung hat.
         from waitress import serve
         serve(create_app(), host=os.getenv("WEB_HOST", "127.0.0.1"),
-              port=int(os.getenv("WEB_PORT", "5000")), threads=4)
+              port=int(os.getenv("WEB_PORT", "5000")), **waitress_optionen())
         return 0
     app = create_app()
     app.run(host=os.getenv("WEB_HOST", "127.0.0.1"), port=int(os.getenv("WEB_PORT", "5000")))

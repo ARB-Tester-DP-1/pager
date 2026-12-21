@@ -19,9 +19,9 @@ class FakeMqtt:
         self.verbunden = threading.Event()
         if ok:
             self.verbunden.set()
-        self.antwort = "unterwegs"
+        self.antwort = "bestaetigt"
 
-    def publish(self, topic, payload, qos=1, msg_id=None):
+    def publish(self, topic, payload, qos=1, msg_id=None, warten_s=1.0):
         self.gesendet.append((topic, json.loads(payload), qos))
         return self.antwort
 

@@ -21,6 +21,7 @@ Wovor das System geschützt werden soll und wie.
 | Benutzername + Passwort | Mosquitto `password_file` | nur eigene Geräte dürfen verbinden |
 | ACL | Mosquitto `acl_file` | jedes Gerät darf nur seine Themen lesen/schreiben |
 | HTTPS + Login | Nginx + Backend | nur berechtigte Personen senden Nachrichten |
+| Sperre nach Fehlversuchen, Rollen | Backend | Passwortraten bremsen (je Adresse und Name, Adresse über `X-Forwarded-For` nur von Nginx); nur Administratoren verwalten Benutzer |
 | Passwort-Hashing | Backend | Klartextpasswörter liegen nirgends |
 | WireGuard | Pi 4 ↔ Pi Zero (Variante B) | Sender hängt nicht offen im Internet |
 | Firewall | Pi 4 (`ufw`) | nur 443, 8883 und ggf. 51820 offen |
