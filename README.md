@@ -7,6 +7,8 @@ Ein selbst gebauter Pager auf Basis eines ESP32. Nachrichten werden über eine W
 
 Der Pager vibriert, blinkt, zeigt die Nachricht auf einem OLED an und wird per Taster quittiert. Die Quittung geht über Mobilfunk zurück an den Server.
 
+> **Bauanleitung:** Schritt für Schritt mit Schaltbildern in [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md).
+
 > **Hinweis:** Dies ist ein privates Lern- und Bastelprojekt. Es ersetzt **keinen** offiziellen Meldeempfänger (z. B. für Feuerwehr oder Rettungsdienst) und darf für keine sicherheitskritische Alarmierung verwendet werden.
 
 ---
@@ -928,7 +930,7 @@ Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Page
 - [ ] Funk-Nutzlast verschlüsseln (AES)
 - [ ] Eigene Platine (KiCad)
 - [ ] Gehäuse (3D-Druck)
-- [ ] Blockschaltbild (`docs/blockschaltbild.vsdx`) und Fotos (`docs/bilder/`) ergänzen
+- [ ] Fotos vom Aufbau in `docs/bilder/` ergänzen
 
 ---
 
@@ -939,17 +941,18 @@ pager/
 ├── README.md
 ├── .gitignore                 # secrets.h, .env, Schlüssel, passwd
 ├── docs/
+│   ├── ANLEITUNG.md           # Bauanleitung Schritt für Schritt
 │   ├── Pager_Einkaufsliste.xlsx
-│   └── bilder/
+│   └── bilder/                # Schaltbilder (SVG)
 ├── firmware/                  # ESP32, PlatformIO
 │   ├── platformio.ini
 │   ├── include/
 │   │   └── secrets.example.h  # Vorlage → secrets.h
 │   └── src/
-│       ├── main.cpp           # Pins, Zustandsautomat, Taster
-│       ├── display.cpp        # OLED
+│       ├── main.cpp           # Phase 1: WLAN, MQTT, Taster, Quittung
+│       ├── display.cpp        # OLED mit Umlauten und Umbruch
 │       ├── alarm.cpp          # Motor, LED
-│       ├── lte.cpp            # Modem, MQTT (Gerüst)
+│       ├── lte.cpp            # Modem, MQTT über LTE (Gerüst)
 │       └── radio.cpp          # SX1278 (Gerüst)
 ├── server/                    # Raspberry Pi 4
 │   ├── mosquitto/
@@ -959,7 +962,7 @@ pager/
 │   └── wireguard/
 │       └── wg0.example.conf
 └── sender/
-    └── sender.py              # Funksendeeinheit (Gerüst)
+    └── sender.py              # Funksendeeinheit (MQTT fertig, Funk-Ansteuerung offen)
 ```
 
 ---
