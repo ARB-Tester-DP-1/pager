@@ -7,7 +7,11 @@ Ein selbst gebauter Pager auf Basis eines ESP32. Nachrichten werden über eine W
 
 Der Pager vibriert, blinkt, zeigt die Nachricht auf einem OLED an und wird per Taster quittiert. Die Quittung geht über Mobilfunk zurück an den Server.
 
-> **Bauanleitung:** Schritt für Schritt mit Schaltbildern in [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md).
+> **Bauanleitung:** Schritt für Schritt mit Schaltbildern, in zwei Hardware-Varianten:
+> - [`docs/ANLEITUNG_C3.md`](docs/ANLEITUNG_C3.md) – Einzelbauteile (ESP32-C3, später ESP32-S3 + Waveshare-Modem)
+> - [`docs/ANLEITUNG_LILYGO.md`](docs/ANLEITUNG_LILYGO.md) – LilyGO T-SIM7080G-S3 (ESP32-S3, Modem und PMU auf einer Platine)
+>
+> Vergleich und Entscheidungshilfe: [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md)
 
 > **Hinweis:** Dies ist ein privates Lern- und Bastelprojekt. Es ersetzt **keinen** offiziellen Meldeempfänger (z. B. für Feuerwehr oder Rettungsdienst) und darf für keine sicherheitskritische Alarmierung verwendet werden.
 
@@ -121,18 +125,24 @@ Das „Gehirn“ des Pagers. Steuert alle Bauteile, verarbeitet Nachrichten und 
 - **Ab Phase 3:** ESP32-S3. Der C3 hat nach Abzug von Flash-, USB-, Boot- und Programmier-Pins nur etwa 8 frei nutzbare Pins. Mobilfunk (UART + PWRKEY = 3 Pins) und Funk (SPI + RST + DIO = 6–7 Pins) passen zusätzlich zu Display, Motor, LED und Tastern nicht mehr darauf.
 - Logikpegel **3,3 V**. Kein Pin verträgt 5 V.
 
-#### Alternative: LilyGO T-SIM7080G-S3
-Eine Platine mit ESP32-S3, SIM7080G, Akkulader und Energieverwaltungs-Chip (PMU). Ersetzt ESP32-Board, Waveshare-Board, TP4056 und LDO.
+#### Variante LilyGO: T-SIM7080G-S3
+Eine Platine mit ESP32-S3 (16 MB Flash, 8 MB Octal-PSRAM), SIM7080G, 18650-Akkuhalter und der Energieverwaltung **AXP2101** (PMU). Ersetzt ESP32-Board, Waveshare-Board, LiPo, TP4056, LDO und Spannungsteiler.
 
-| | Einzelbauteile | LilyGO T-SIM7080G-S3 |
+| | Variante C3 (Einzelbauteile) | Variante LilyGO |
 |---|---|---|
-| Verkabelung | viele Jumper zwischen den Boards | fast keine |
-| Baugröße | groß | deutlich kleiner |
-| Stromversorgung | selbst lösen (LDO, Elko) | auf der Platine gelöst |
-| Lerneffekt | hoch | mittel |
-| Risiko Fehlverdrahtung | höher | gering |
+| Verkabelung Modem | ca. 6 Leitungen zum Waveshare-Board | fest verdrahtet |
+| Baugröße | frei, mit eigener Platine flach | ca. 11 × 3,2 × 2 cm plus 18650 |
+| Akku | LiPo 1000 mAh | 18650, ca. 3000–3500 mAh |
+| Stromversorgung | selbst lösen (TP4056, LDO, Elko) | PMU auf der Platine |
+| Modem schlafen / wecken | RI, DTR selbst verkabeln | RI (GPIO3), DTR (GPIO42) verbunden |
+| Lerneffekt Elektronik | hoch | mittel |
+| Laufzeit (Schätzung) | ca. 17 Tage | ca. 46 Tage |
 
-**Entscheidung vor Phase 3** (siehe [Abschnitt 14](#14-offene-punkte-und-entscheidungen)). Das SX1278 und das Display kommen in beiden Fällen extra dazu.
+> **Board-Version beachten:** Es gibt eine ältere Version **mit AXP2101 (H606)** und eine neuere „Standard“-Serie **ohne** AXP2101 mit anderer Pinbelegung. Dieses Projekt bezieht sich auf die Version **mit PMU**.
+
+LilyGO-spezifische Hinweise aus dem Hersteller-Repository: GPIO 35–37 gehören zum PSRAM, DC1 (ESP32) nie verstellen, BLDO1 (Pegelwandler zum Modem) nie abschalten, SIM nur vor dem Einschalten einlegen, GPS und Mobilfunk nicht gleichzeitig. Ohne NTC muss die Temperaturmessung der PMU abgeschaltet werden, sonst lädt der Akku nicht.
+
+Vollständige Anleitung: [`docs/ANLEITUNG_LILYGO.md`](docs/ANLEITUNG_LILYGO.md).
 
 #### OLED-Display 0,96 Zoll, SSD1306, I2C
 Zeigt Nachrichtentext, Uhrzeit, Akkustand und Empfangsweg (LTE / Funk).
@@ -366,7 +376,30 @@ Damit bleiben nur GPIO0, 1, 3, 4, 5, 6, 7 und 10 frei. Deshalb der Wechsel auf d
 
 **Nicht verwenden beim S3:** GPIO0, 3, 45, 46 (Strapping), GPIO19/20 (USB), GPIO26–32 (Flash), bei Octal-PSRAM zusätzlich GPIO35–37.
 
-> Beim LilyGO T-SIM7080G-S3 sind Modem und Energieverwaltung fest verdrahtet. Dann gilt dessen Pinbelegung, und nur Display, Motor, LED, Taster und SX1278 werden neu zugeordnet.
+### 4.3a Pinbelegung Variante LilyGO T-SIM7080G-S3
+
+**Fest auf dem Board** (laut LilyGO-Repository):
+
+| Baustein | Signal | GPIO |
+|---|---|---|
+| Modem | PWR / RXD / TXD / RI / DTR | 41 / 4 / 5 / 3 / 42 |
+| PMU AXP2101 | SDA / SCL / IRQ | 15 / 7 / 6 |
+| SD-Karte | CMD / CLK / DATA | 39 / 38 / 40 |
+| PSRAM | intern | 35–37 (tabu) |
+
+**Eigene Bauteile** (auf den Kamera-Pins, frei ohne Kamera):
+
+| Funktion | GPIO |
+|---|---|
+| I2C SDA / SCL (OLED, INA219) | 13 / 21 |
+| Motor | 1 |
+| LED | 2 |
+| Taster 1 / 2 | 16 / 17 |
+| SX1278 SCK / MOSI / MISO / NSS | 12 / 11 / 10 / 9 |
+| SX1278 RST / DIO0 / DIO1 | 14 / 47 / 48 |
+| Akkuspannung | über PMU, kein Pin |
+
+> Vor dem Verdrahten mit der Pinout-Grafik des Herstellers abgleichen, ob jeder Pin auf der Stiftleiste liegt. Die Belegung steht in `firmware/include/board.h`.
 
 ### 4.4 Funksendeeinheit (Raspberry Pi ↔ SX1278)
 
@@ -410,7 +443,9 @@ Der Regler auf ESP32-Entwicklungsboards (meist AMS1117) braucht ca. 1,1 V mehr a
 | HT7333 | ca. 0,1 V | ca. 4 µA | 250 mA |
 | MCP1700-3302 | ca. 0,18 V | ca. 1,6 µA | 250 mA |
 
-Die Werte sind Richtwerte aus den Datenblättern. Der LDO speist direkt den 3V3-Pin. Der USB-Anschluss des Boards darf dann nicht gleichzeitig angeschlossen sein, oder es muss eine Diode dazwischen. Beim LilyGO-Board entfällt das Thema, die PMU übernimmt die Versorgung.
+Die Werte sind Richtwerte aus den Datenblättern. Der LDO speist direkt den 3V3-Pin. Der USB-Anschluss des Boards darf dann nicht gleichzeitig angeschlossen sein, oder es muss eine Diode dazwischen.
+
+**Variante LilyGO:** Akku (18650), Laden (bis 1 A, per Software einstellbar), 3,3 V und Modemversorgung übernimmt die PMU AXP2101. Die Akkuspannung wird per I2C von der PMU gelesen. Siehe [`docs/ANLEITUNG_LILYGO.md`, Abschnitt L.6](docs/ANLEITUNG_LILYGO.md#l6-stromversorgung).
 
 **Warum das Mobilfunkmodul direkt am Akku?**
 Beim Senden zieht es kurze Stromspitzen von mehreren hundert Milliampere. Über den kleinen LDO würde die Spannung einbrechen und der ESP32 neu starten. Ein Elko mit 470 µF nahe am Modul puffert die Spitzen.
@@ -740,6 +775,8 @@ sudo systemctl restart mosquitto
 
 ## 10. Aufbau Schritt für Schritt
 
+Kurzfassung. Die ausführlichen Anleitungen stehen in [`docs/ANLEITUNG_C3.md`](docs/ANLEITUNG_C3.md) und [`docs/ANLEITUNG_LILYGO.md`](docs/ANLEITUNG_LILYGO.md). Die Kurzfassung folgt der Variante C3. Bei der Variante LilyGO entfallen in Phase 2 Ladeplatine, LDO und Spannungsteiler, und in Phase 3 das Verkabeln des Modems.
+
 Jede Phase endet mit einem **Test**. Erst wenn er bestanden ist, geht es weiter.
 
 ### Phase 1 – Steckbrett mit WLAN
@@ -881,7 +918,9 @@ Jede Phase endet mit einem **Test**. Erst wenn er bestanden ist, geht es weiter.
 
 ## 13. Einkaufsliste
 
-Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Pager_Einkaufsliste.xlsx`](docs/Pager_Einkaufsliste.xlsx). Gesamtkosten Stand Dezember 2026: **ca. 190 €** (ohne Versand, ohne den vorhandenen Raspberry Pi 4). Preise und Verfügbarkeit ändern sich, vor der Bestellung prüfen.
+Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Pager_Einkaufsliste.xlsx`](docs/Pager_Einkaufsliste.xlsx), mit einem Blatt je Variante. Variante C3 Stand Dezember 2026: **ca. 190 €** (ohne Versand, ohne den vorhandenen Raspberry Pi 4). Variante LilyGO: siehe Blatt „Variante LilyGO“. Preise und Verfügbarkeit ändern sich, vor der Bestellung prüfen.
+
+**Variante C3:**
 
 | Phase | Teile |
 |---|---|
@@ -899,7 +938,16 @@ Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Page
 | 2× 100 kΩ, 1× 100 nF | Spannungsteiler Akku | 2 |
 | Elko 470 µF | Stromspitzen Modem | 3 |
 | Schiebeschalter | Ein/Aus | 2 |
-| ESP32-S3-Board **oder** LilyGO T-SIM7080G-S3 | Endausbau | 3 |
+| ESP32-S3-Board | Endausbau | 3 |
+
+**Variante LilyGO** (statt ESP32-C3, LiPo, TP4056, LDO, Teiler, Elko, Waveshare-Board):
+
+| Phase | Teile |
+|---|---|
+| 1 | LilyGO T-SIM7080G-S3 mit PMU (inkl. Antennen), 18650 flat-top, USB-C-Datenkabel, Jumper Buchse–Stecker, dazu OLED, Motor, BC337, 1N4148, Widerstände, LED, Taster, Steckbrett wie oben |
+| 2 | INA219 (optional), Kupferklebeband für den Batterie-Trenner |
+| 3 | 1NCE-SIM (Nano) |
+| 4 | 2× SX1278, 2× 433-MHz-Antenne (wie oben) |
 
 ---
 
@@ -907,14 +955,15 @@ Die vollständige Liste mit Links, Preisen und Lieferstatus liegt in [`docs/Page
 
 ### Entscheidungen
 
-- [ ] **Hardware ab Phase 3:** LilyGO T-SIM7080G-S3 oder Einzelbauteile (siehe [3.1](#alternative-lilygo-t-sim7080g-s3))
+- [ ] **Hardware-Variante:** C3 (Einzelbauteile) oder LilyGO (siehe [3.1](#variante-lilygo-t-sim7080g-s3) und [`docs/ANLEITUNG.md`](docs/ANLEITUNG.md)) – am besten **vor Phase 2** entscheiden
 - [ ] **Standort der Funksendeeinheit:** Variante A, B oder C (siehe [2.1](#21-standort-der-funksendeeinheit))
 - [ ] **Funkprotokoll:** LoRa (Vorschlag) oder POCSAG/FSK (siehe [8.1](#81-protokoll))
 - [ ] **Server zu Hause oder VPS:** abhängig davon, ob der Anschluss eine öffentliche IPv4-Adresse hat
 
 ### Zu klären
 
-- [ ] Pin-Zuordnung und Versorgung des Waveshare-SIM7080G-Boards laut Wiki
+- [ ] Variante C3: Pin-Zuordnung und Versorgung des Waveshare-SIM7080G-Boards laut Wiki
+- [ ] Variante LilyGO: alle eigenen Pins gegen die Pinout-Grafik prüfen; RI-Verhalten bei eingehenden Daten (`AT+CFGRI`)
 - [ ] SIM-Karte mit dem 1,8-V-SIM-Slot testen
 - [ ] Aktuelle BNetzA-Allgemeinzuteilung für 433 MHz lesen, Duty Cycle in `sender.py` umsetzen
 - [ ] Modulleistung so einstellen, dass mit Antenne 10 mW ERP eingehalten werden
@@ -941,17 +990,21 @@ pager/
 ├── README.md
 ├── .gitignore                 # secrets.h, .env, Schlüssel, passwd
 ├── docs/
-│   ├── ANLEITUNG.md           # Bauanleitung Schritt für Schritt
+│   ├── ANLEITUNG.md           # Variantenvergleich, Entscheidungshilfe
+│   ├── ANLEITUNG_C3.md        # Bauanleitung Variante Einzelbauteile
+│   ├── ANLEITUNG_LILYGO.md    # Bauanleitung Variante LilyGO
 │   ├── Pager_Einkaufsliste.xlsx
 │   └── bilder/                # Schaltbilder (SVG)
 ├── firmware/                  # ESP32, PlatformIO
-│   ├── platformio.ini
+│   ├── platformio.ini         # Umgebungen esp32-c3 und lilygo-t-sim7080g-s3
 │   ├── include/
+│   │   ├── board.h            # Pinbelegung je Variante
 │   │   └── secrets.example.h  # Vorlage → secrets.h
 │   └── src/
 │       ├── main.cpp           # Phase 1: WLAN, MQTT, Taster, Quittung
 │       ├── display.cpp        # OLED mit Umlauten und Umbruch
 │       ├── alarm.cpp          # Motor, LED
+│       ├── pmu.cpp            # PMU AXP2101 (nur LilyGO)
 │       ├── lte.cpp            # Modem, MQTT über LTE (Gerüst)
 │       └── radio.cpp          # SX1278 (Gerüst)
 ├── server/                    # Raspberry Pi 4
@@ -988,7 +1041,7 @@ pager/
 | **MQTT** | Leichtes Nachrichtenprotokoll: Geräte veröffentlichen und abonnieren Themen über einen Broker |
 | **NB-IoT** | Mobilfunkstandard für sehr sparsame, langsame IoT-Geräte |
 | **PCM** | Protection Circuit Module: Schutzschaltung im Akku |
-| **PMU** | Power Management Unit: Chip für Laden und Spannungsversorgung |
+| **PMU** | Power Management Unit: Chip für Laden und Spannungsversorgung, beim LilyGO der AXP2101 |
 | **POCSAG** | Klassisches Pager-Protokoll |
 | **PSM** | Power Saving Mode: Modem schläft lange und ist dann nicht erreichbar |
 | **Pull-up** | Widerstand, der einen Pin im Ruhezustand auf HIGH hält |

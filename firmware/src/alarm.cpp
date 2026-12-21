@@ -1,4 +1,4 @@
-// Alarm: Vibrationsmotor (über BC337) und LED
+// Alarm: Vibrationsmotor (über BC337) und LED, nicht blockierend
 #include <Arduino.h>
 
 static int motorPin, ledPin;
@@ -21,6 +21,8 @@ void alarmStop() {
   digitalWrite(motorPin, LOW);
   digitalWrite(ledPin, LOW);
 }
+
+bool alarmActive() { return aktiv; }
 
 // Muster: 500 ms an, 500 ms aus, nach 60 s automatisch aus
 void alarmLoop() {
