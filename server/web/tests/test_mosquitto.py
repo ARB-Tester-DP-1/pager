@@ -44,15 +44,17 @@ def broker(tmp_path):
         proc = None
 
         def start(self):
+            self.log = open(tmp_path / "mosquitto.log", "ab")
             self.proc = subprocess.Popen([MOSQUITTO, "-c", str(conf)],
-                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                         stdout=self.log, stderr=subprocess.STDOUT)
             for _ in range(50):
                 try:
                     socket.create_connection(("127.0.0.1", port), 0.2).close()
                     return
                 except OSError:
                     time.sleep(0.1)
-            raise RuntimeError("mosquitto startet nicht")
+            self.proc.kill()
+            raise RuntimeError("mosquitto startet nicht:\n" + (tmp_path / "mosquitto.log").read_text(errors="replace"))
 
         def stop(self):
             if self.proc:
