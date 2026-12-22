@@ -158,6 +158,17 @@ Ausgabe:
 | `--keine-quittung` | quittiert nie, so lässt sich „Pager reagiert nicht“ testen |
 | `--id p02` | spielt einen zweiten Pager (vorher in `.env` bei `PAGER_GERAETE=p01,p02` eintragen) |
 | `--status 10` | sendet alle 10 s den Status statt alle 60 s |
+| `--fenster` | zeigt den Pager als **eigenes Fenster** mit Display, LED und anklickbaren Tastern (siehe unten) |
+
+**Als Fenster** (`--fenster`): Der Pager erscheint als kleines Gerät mit Display, wie der echte, und mit den Tastern 1 und 2. Kurz klicken oder die Tasten `1` und `2` drücken; gedrückt halten (1 s) ist der lange Druck. Bei einem Alarm blinkt die LED und das Gehäuse „vibriert“; unter Windows piept es im Tonmuster der Firmware (`--ohne-ton` schaltet das ab).
+
+```bat
+..\..\server\web\venv\Scripts\python.exe pager_sim.py --fenster
+```
+
+![Pager-Simulator als Fenster mit einer Einsatzmeldung](bilder/simulator-fenster.png)
+
+Tkinter ist beim Python-Installer von python.org dabei. Unter Linux ggf. `sudo apt install python3-tk`.
 
 Alle Optionen, Testszenarien und Interna: [Wiki: Simulator](wiki/Simulator.md).
 
