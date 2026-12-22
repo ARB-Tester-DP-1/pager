@@ -11,7 +11,7 @@ flowchart LR
     M --> W
 ```
 
-Der **Simulator** verhält sich wie der echte Pager: Er empfängt die Nachricht, erkennt doppelte `msg_id`, zeigt die Nachricht im Terminal an, quittiert und sendet regelmäßig einen Status mit simuliertem Akkustand. Später ersetzt der echte Pager einfach den Simulator, an Website und Broker ändert sich nichts.
+Der **Simulator** verhält sich wie der echte Pager: Er empfängt die Nachricht, erkennt doppelte `msg_id`, zeigt die Nachricht im Terminal an, quittiert und sendet regelmäßig einen Status mit simuliertem Akkustand. Später ersetzt der echte Pager den Simulator. Weil `lokal.conf` nur Verbindungen vom eigenen PC annimmt, läuft der Broker dafür auf dem Raspberry Pi, und die Website verbindet sich mit dessen Adresse; siehe [ANLEITUNG_C3, Schritt 1.8](ANLEITUNG_C3.md#schritt-18--pager-firmware-phase-1), Abschnitt „Mit der Website statt `mosquitto_pub`“.
 
 Dauer: ca. 20–30 Minuten beim ersten Mal.
 
