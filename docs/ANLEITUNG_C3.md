@@ -87,7 +87,7 @@ flowchart LR
 3. **Git** installieren (falls nicht vorhanden): <https://git-scm.com>
 4. Repository klonen:
    ```bash
-   git clone https://github.com/<account>/pager.git
+   git clone https://github.com/ARB-Tester-DP-1/pager.git
    ```
 5. In VS Code: *Datei → Ordner öffnen* → den Ordner `pager/firmware` wählen. PlatformIO erkennt die `platformio.ini` und lädt beim ersten Bauen die ESP32-Werkzeuge herunter (dauert einige Minuten).
    Die `platformio.ini` enthält zwei Umgebungen. Für diese Variante gilt **`esp32-c3`** (Standard). Unten in der blauen Leiste lässt sich die Umgebung umschalten. Die Pinbelegung steht in `firmware/include/board.h`.
@@ -417,6 +417,8 @@ void loop() {
 4. Testsketch (einmalig hochladen):
 
    ```cpp
+   #include <Arduino.h>
+
    void setup() {
      ledcSetup(0, 4000, 8);
      ledcAttachPin(10, 0);
@@ -482,7 +484,7 @@ Jetzt kommt die Gegenseite: der Broker, über den Nachrichten zum Pager gelangen
 
 ### Schritt 1.8 – Pager-Firmware Phase 1
 
-1. Die gesicherte Original-`main.cpp` wiederherstellen (bzw. aus dem Repository holen: `git checkout firmware/src/main.cpp`). Die Pins nimmt sie aus `include/board.h`, Abschnitt `ESP32-C3-DevKitM-1`.
+1. Die gesicherte Original-`main.cpp` wiederherstellen (bzw. aus dem Repository holen: im Terminal von VS Code, das im Ordner `firmware` steht, `git checkout src/main.cpp`). Die Pins nimmt sie aus `include/board.h`, Abschnitt `ESP32-C3-DevKitM-1`.
 2. In `firmware/include/secrets.h` eintragen:
    ```cpp
    #define WIFI_SSID      "dein-wlan"
@@ -528,6 +530,19 @@ sequenceDiagram
 7. Taster 1 **lang** (1 s) schaltet das Display aus und wieder ein. Taster 2 kurz blättert bei langen Meldungen zur nächsten Seite.
 8. Pager ausstecken, eine Nachricht mit `msg_id` `t2` senden, Pager wieder einstecken → die Nachricht kommt nach dem Verbinden an (persistente Sitzung).
 
+> **Monitor mitlaufen lassen:** Beim ersten echten Alarm den seriellen Monitor offen lassen und die Ausgabe aufheben (kopieren und in eine Textdatei speichern). Damit lässt sich ein Fehler später viel leichter finden.
+
+**Mit der Website statt `mosquitto_pub`** (optional, die Website ist erst in Phase 3 auf dem Pi):
+
+1. Der Broker läuft auf dem **Pi** (`phase1.conf` aus Schritt 1.7), die Website auf deinem **PC** wie in [LOKAL_TESTEN](LOKAL_TESTEN.md), aber **ohne** eigenen lokalen Mosquitto.
+2. In `server/web/.env` auf dem PC die Adresse des Pi eintragen:
+   ```ini
+   MQTT_HOST=192.168.178.50
+   MQTT_PORT=1883
+   ```
+3. Den **Simulator mit der ID `p01` vorher beenden**. Er würde sonst ebenfalls quittieren, und man sieht nicht, ob der echte Pager geantwortet hat.
+4. Website starten, auf *Senden* eine Meldung an `p01` schicken: Der Pager piept, und nach Taster 1 steht sie im *Verlauf* als quittiert über `wlan`.
+
 **Typische Fehler:**
 
 | Meldung im Monitor | Bedeutung |
@@ -536,12 +551,15 @@ sequenceDiagram
 | `Fehler -2` | Broker nicht erreichbar: IP falsch, Port 1883 nicht offen (Schritt 1.7) |
 | `Fehler 5` | Broker verlangt Login: `phase1.conf` fehlt oder Mosquitto nicht neu gestartet |
 | `Ungültige Nachricht verworfen` | JSON fehlerhaft, z. B. falsche Anführungszeichen beim Kopieren |
+| `Brownout detector was triggered`, Neustart beim Alarm | Spannung bricht ein, wenn Motor und WLAN gleichzeitig Strom ziehen: Diode prüfen (Schritt 1.6), kürzeres oder besseres USB-Kabel, anderen USB-Port |
 
 ### ✅ Abschluss Phase 1
 
 - [ ] Nachricht kommt an, Text korrekt mit Umlauten
 - [ ] Motor und LED blinken, nach 60 s automatisch aus
+- [ ] Piepser: Wechselton bei „hoch“, lautlos mit Taster 2 lang
 - [ ] Taster 1 quittiert, Quittung kommt am Pi an
+- [ ] Taster 1 lang schaltet das Display aus und ein, Taster 2 kurz blättert
 - [ ] Doppelte `msg_id` löst keinen zweiten Alarm aus
 - [ ] Nachricht während Offline-Zeit wird nachgeliefert
 
