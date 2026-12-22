@@ -79,3 +79,54 @@ def test_neue_meldung_ersetzt_offene():
 def test_display_seiten_lautlos_spalte_15():
     seite = pager_sim.display_seiten("x", "2026-12-22T02:19:00+01:00", hoch=True, lautlos=True)[0]
     assert seite[0][15] == "x" and seite[0][17] == "!"
+
+
+def test_ton_wav_folgt_dem_muster_der_firmware():
+    import io
+    import struct
+    import wave
+    from pager_fenster import ABTASTRATE, ton_wav
+    for hoch, dauer in ((True, 3.0), (False, 5.0)):
+        with wave.open(io.BytesIO(ton_wav(hoch)), "rb") as w:
+            assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, ABTASTRATE)
+            werte = struct.unpack(f"<{w.getnframes()}h", w.readframes(w.getnframes()))
+        assert len(werte) == int(ABTASTRATE * dauer)
+        for ms in range(0, int(dauer * 1000), 37):
+            block = werte[ms * ABTASTRATE // 1000: ms * ABTASTRATE // 1000 + 40]
+            klingt = any(abs(v) > 1000 for v in block)
+            if pager_sim.ton_zu_zeit(hoch, ms) == 0 and pager_sim.ton_zu_zeit(hoch, ms + 2) == 0:
+                assert not klingt, (hoch, ms)
+            elif pager_sim.ton_zu_zeit(hoch, ms) and pager_sim.ton_zu_zeit(hoch, ms + 2):
+                assert klingt, (hoch, ms)
+
+
+def test_ton_startet_und_stoppt_mit_dem_alarm(monkeypatch):
+    """Mit nachgebautem winsound (Windows gibt es in CI nicht): PlaySound in Schleife beim Alarm,
+    Stopp bei lautlos und nach dem Quittieren."""
+    import sys
+    import time
+    import types
+
+    aufrufe = []
+    ws = types.SimpleNamespace(SND_FILENAME=1, SND_ASYNC=2, SND_LOOP=4, SND_NODEFAULT=8, SND_PURGE=16,
+                               PlaySound=lambda datei, flags: aufrufe.append((datei, flags)))
+    monkeypatch.setitem(sys.modules, "winsound", ws)
+    from pager_fenster import Ton
+    z = PagerZustand()
+    ton = Ton(z, an=True)
+    try:
+        assert ton.verfuegbar
+        z.neue_meldung(meldung("hoch"), t=time.monotonic())
+        time.sleep(0.2)
+        assert aufrufe[-1][0].endswith("ton_hoch.wav") and aufrufe[-1][1] & ws.SND_LOOP
+        z.taster2_lang(0)                                     # lautlos
+        time.sleep(0.2)
+        assert aufrufe[-1] == (None, ws.SND_PURGE)
+        z.taster2_lang(0)                                     # wieder laut
+        time.sleep(0.2)
+        assert aufrufe[-1][0].endswith("ton_hoch.wav")
+        z.taster1_kurz(0)                                     # quittiert
+        time.sleep(0.2)
+        assert aufrufe[-1] == (None, ws.SND_PURGE)
+    finally:
+        ton.ende.set()
