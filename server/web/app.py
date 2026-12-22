@@ -450,6 +450,7 @@ class MqttBruecke:
 
         self.db_pfad = db_pfad
         self.verbunden = threading.Event()
+        self.abonniert = threading.Event()   # Broker hat das Abo bestätigt (SUBACK)
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=os.getenv("MQTT_CLIENT_ID", "web"),
                                   clean_session=False,
@@ -466,6 +467,7 @@ class MqttBruecke:
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = lambda *a: self.verbunden.clear()
         self.client.on_message = self._on_message
+        self.client.on_subscribe = lambda *a: self.abonniert.set()
         self.client.on_publish = self._on_publish
         # Zweite Sicherung: eine Ausnahme in einem Rückruf beendet sonst den paho-Thread,
         # „verbunden“ bliebe gesetzt und neue Meldungen hingen für immer auf „wartet“.
@@ -494,6 +496,7 @@ class MqttBruecke:
         if reason_code.is_failure:
             print("MQTT abgelehnt:", reason_code, file=sys.stderr)
             return
+        self.abonniert.clear()
         client.subscribe([("pager/+/ack", 1), ("pager/+/status", 0)])
         self.verbunden.set()
         if self._erstes_verbinden:

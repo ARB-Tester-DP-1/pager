@@ -82,6 +82,9 @@ def _website(tmp_path, broker, monkeypatch, db=None, client_id=None):
     app = pager_app.create_app({"DB": db, "TESTING": True, "SECRET_KEY": "x" * 32})
     bruecke = app.extensions["mqtt"]
     assert bruecke.verbunden.wait(10), "keine Verbindung zum Broker"
+    # erst wenn der Broker das Abo bestätigt hat, kommen Quittungen sicher an; vorher gesendete
+    # gehen bei der allerersten Verbindung verloren (in CI einmal passiert)
+    assert bruecke.abonniert.wait(10), "Abo nicht bestätigt"
     return app, bruecke, db
 
 
