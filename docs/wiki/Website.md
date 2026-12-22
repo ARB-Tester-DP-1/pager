@@ -19,7 +19,7 @@ Web-Oberfläche zum Senden von Nachrichten und Verfolgen der Quittungen. Code: [
 
 **Geräte verwalten:** Die ID muss genau der `PAGER_ID` in `secrets.h` entsprechen (1–16 Zeichen, `a–z`, `0–9`, `_`, `-`), weil sie Teil des MQTT-Themas ist. Ein Gerät mit Nachrichten im Verlauf lässt sich nicht löschen, damit der Verlauf vollständig bleibt. Meldet sich ein unbekannter Pager mit gültiger ID, wird er automatisch angelegt.
 
-**Benutzer und Rollen:** Alle Benutzer dürfen Meldungen senden und das eigene Passwort ändern. Benutzer anlegen, löschen und zu Administratoren machen dürfen nur **Administratoren**. Der erste Benutzer und jeder über `create-user` angelegte ist Administrator; mindestens einer bleibt immer. Den eigenen Zugang kann man nicht löschen. Ein gelöschter Benutzer verliert sofort den Zugang, auch wenn er noch angemeldet ist.
+**Benutzer und Rollen:** Alle Benutzer dürfen Meldungen senden und das eigene Passwort ändern. Benutzer anlegen, löschen und zu Administratoren machen dürfen nur **Administratoren**. Der erste Benutzer und jeder über `create-user` angelegte ist Administrator; mindestens einer bleibt immer. Namen sind ohne Rücksicht auf Groß- und Kleinschreibung eindeutig („Anna“ neben „anna“ geht nicht). Den eigenen Zugang kann man nicht löschen. Ein gelöschter Benutzer verliert sofort den Zugang, auch wenn er noch angemeldet ist.
 
 **Zustand einer Meldung:** Jede Meldung wird **zuerst gespeichert** (eigene `msg_id` für jeden Versuch, vergeben in einer Datenbank-Transaktion) und dann gesendet.
 
@@ -102,7 +102,7 @@ python -m pytest server/web/tests     # Tests
 | Weiterleitung nach Login | nur auf eigene Pfade aus einer festen Zeichenauswahl (kein Tab, CR, LF, `\`, kein `//` am Anfang) |
 | Anfragegröße | höchstens 64 KB (HTTP 413) |
 | Eingaben | Gerät muss existieren, Priorität aus fester Liste, Textlänge begrenzt, Geräte-IDs und Benutzernamen nur mit erlaubten Zeichen, Jinja-Autoescape |
-| Passwort ändern | nur mit dem bisherigen Passwort; falsche Versuche zählen wie beim Login (nach 5: HTTP 429) |
+| Passwort ändern | nur mit dem bisherigen Passwort; falsche Versuche zählen wie beim Login (nach 5: HTTP 429); zwei gleichzeitige Wechsel: nur der erste gilt |
 | Passwortraten | jeder Versuch zählt schon vor der Prüfung (auch parallele), Benutzername auf 64 Zeichen gekürzt; auch unbekannte Namen werden gegen einen Ersatz-Hash geprüft, damit die Antwortzeit nicht verrät, ob es den Namen gibt; nach 5 Fehlversuchen für denselben Namen von derselben Adresse 15 min gesperrt, zusätzlich nach 20 Fehlversuchen einer Adresse über alle Namen (vor der Hash-Prüfung, gegen wechselnde Fantasienamen) (HTTP 429); Zähler nur im Speicher. Hinter Nginx kommt die Adresse aus `X-Forwarded-For`, das Waitress nur von `TRUSTED_PROXY` (Standard `127.0.0.1`) annimmt; Nginx muss den Kopf mit `$remote_addr` überschreiben |
 | Rollen | Benutzerverwaltung nur für Administratoren (HTTP 403 sonst) |
 | Schlüssel | unsicherer `SECRET_KEY` verhindert den Start |

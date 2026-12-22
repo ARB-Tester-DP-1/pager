@@ -129,6 +129,13 @@ def db_anlegen(pfad: str, geraete: list[str]) -> None:
         if "admin" not in spalten:
             con.execute("ALTER TABLE benutzer ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
             con.execute("UPDATE benutzer SET admin = 1")   # bisherige Benutzer behalten ihre Rechte
+        # Namen ohne Rücksicht auf Groß-/Kleinschreibung eindeutig (G5): der Fehlversuchszähler
+        # rechnet mit kleingeschriebenen Namen, „Anna“ dürfte sonst die Sperre von „anna“ lösen
+        try:
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS benutzer_name_klein ON benutzer(lower(name))")
+        except sqlite3.IntegrityError:
+            print("WARNUNG: Benutzernamen unterscheiden sich nur in der Schreibweise. Bitte einen "
+                  "davon löschen, dann wird der Name eindeutig gemacht.", file=sys.stderr)
         for gid in geraete:
             con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (gid,))
 
@@ -278,6 +285,8 @@ def benutzer_anlegen(pfad: str, name: str, passwort: str, admin: bool = False) -
     passwort_pruefen(passwort)
     db_anlegen(pfad, [])
     with db_verbinden(pfad) as con:
+        if con.execute("SELECT 1 FROM benutzer WHERE lower(name) = lower(?)", (name,)).fetchone():
+            raise ValueError(f"Den Namen {name} gibt es schon (Groß-/Kleinschreibung zählt nicht)")
         erster = con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1").fetchone()[0] == 0
         con.execute("INSERT INTO benutzer(name, pw_hash, admin) VALUES (?, ?, ?)",
                     (name, generate_password_hash(passwort), 1 if (admin or erster) else 0))
@@ -1045,13 +1054,20 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         else:
             try:
                 passwort_pruefen(neu)
-                con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ?",
-                            (generate_password_hash(neu), session["benutzer"]))
-                # alle anderen Sitzungen dieses Benutzers beenden, die eigene bleibt
-                con.execute("DELETE FROM sitzungen WHERE name = ? AND token <> ?",
-                            (session["benutzer"], session.get("sid", "")))
+                # nur ändern, wenn das Passwort seit der Prüfung gleich geblieben ist (G6): sonst
+                # überschriebe ein zweiter, gleichzeitiger Wechsel mit dem alten Passwort den ersten
+                geaendert = con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ? AND pw_hash = ?",
+                                        (generate_password_hash(neu), session["benutzer"],
+                                         zeile["pw_hash"])).rowcount
+                if geaendert:
+                    # alle anderen Sitzungen dieses Benutzers beenden, die eigene bleibt
+                    con.execute("DELETE FROM sitzungen WHERE name = ? AND token <> ?",
+                                (session["benutzer"], session.get("sid", "")))
                 con.commit()
-                flash("Passwort geändert", "ok")
+                if geaendert:
+                    flash("Passwort geändert", "ok")
+                else:
+                    flash("Das Passwort wurde inzwischen anderswo geändert. Bitte neu anmelden.", "fehler")
             except ValueError as e:
                 flash(str(e), "fehler")
         return redirect(url_for("benutzer"))
