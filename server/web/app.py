@@ -432,7 +432,11 @@ class MqttBruecke:
         self.verbunden = threading.Event()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=os.getenv("MQTT_CLIENT_ID", "web"),
-                                  clean_session=False)
+                                  clean_session=False,
+                                  # Eingehende Quittungen erst bestätigen, wenn sie gespeichert sind
+                                  # (H1): sonst löscht der Broker sie, während sie nur im Speicher
+                                  # warten, und ein Neustart verliert sie
+                                  manual_ack=True)
         user = os.getenv("MQTT_USER")
         if user:
             self.client.username_pw_set(user, os.getenv("MQTT_PASSWORD", ""))
@@ -507,7 +511,8 @@ class MqttBruecke:
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
         # Empfangszeit jetzt festhalten: eine Wiederholung später speichert sonst eine falsche Zeit
-        self._schreiben(("eingang", msg.topic, bytes(msg.payload), bool(msg.retain), jetzt()))
+        self._schreiben(("eingang", msg.topic, bytes(msg.payload), bool(msg.retain), jetzt(),
+                         getattr(msg, "mid", 0), getattr(msg, "qos", 0)))
 
     # ---------------- Schreiben in die Datenbank, der Reihe nach
     # Normalfall: sofort schreiben. Ist die Datenbank gesperrt, kommt der Auftrag in EINE begrenzte
@@ -525,10 +530,27 @@ class MqttBruecke:
             with self._ws_lock:
                 self._einreihen(auftrag)
 
+    @staticmethod
+    def _ist_status(auftrag: tuple) -> bool:
+        return auftrag[0] == "eingang" and auftrag[1].endswith("/status")
+
     def _einreihen(self, auftrag: tuple) -> None:            # nur mit self._ws_lock aufrufen
+        # Je Pager zählt nur der neueste Status: einen wartenden älteren ersetzen (nicht den
+        # vordersten, an dem der Arbeiter gerade sein kann)
+        if self._ist_status(auftrag):
+            for eintrag in list(self._ws)[1:]:
+                if self._ist_status(eintrag[0]) and eintrag[0][1] == auftrag[1]:
+                    eintrag[0], eintrag[1] = auftrag, 0
+                    return
         if len(self._ws) >= MAX_WARTESCHLANGE:
-            print(f"Warteschlange voll, {auftrag[:2]} verworfen", file=sys.stderr)
-            return
+            # Platz schaffen: lieber einen alten Status opfern als eine Quittung
+            alt = next((e for e in list(self._ws)[1:] if self._ist_status(e[0])), None)
+            if alt is not None and not self._ist_status(auftrag):
+                self._ws.remove(alt)
+            else:
+                # nicht bestätigt: eine Quittung liefert der Broker beim nächsten Verbinden erneut
+                print(f"Warteschlange voll, {auftrag[:2]} zurückgestellt", file=sys.stderr)
+                return
         self._ws.append([auftrag, 0])
         if self._arbeiter is None:
             self._arbeiter = threading.Thread(target=self._abarbeiten, name="db-schreiber", daemon=True)
@@ -539,14 +561,26 @@ class MqttBruecke:
         protokolliert und verworfen, damit sie den MQTT-Thread nie beenden."""
         try:
             if auftrag[0] == "eingang":
-                _, topic, payload, retained, empfangen = auftrag
+                _, topic, payload, retained, empfangen, _mid, _qos = auftrag
                 verarbeite_eingang(self.db_pfad, topic, payload, retained=retained, zeit=empfangen)
             else:
                 zustellung_bestaetigt(self.db_pfad, auftrag[1])
         except sqlite3.OperationalError:
             raise
         except Exception:                                       # noqa: BLE001
+            # kaputte Daten: verwerfen UND beim Broker bestätigen, sonst kämen sie immer wieder
             print(f"Fehler beim Verarbeiten von {auftrag[:2]!r}:", file=sys.stderr)
+            traceback.print_exc()
+        self._broker_bestaetigen(auftrag)
+
+    def _broker_bestaetigen(self, auftrag: tuple) -> None:
+        """PUBACK für eine eingegangene QoS-1-Nachricht, erst nachdem sie gespeichert (oder als
+        kaputt verworfen) ist. Thread-sicher: paho reiht das Paket unter eigener Sperre ein."""
+        if auftrag[0] != "eingang" or not auftrag[6]:
+            return
+        try:
+            self.client.ack(auftrag[5], auftrag[6])
+        except Exception:                                       # noqa: BLE001
             traceback.print_exc()
 
     def _abarbeiten(self) -> None:

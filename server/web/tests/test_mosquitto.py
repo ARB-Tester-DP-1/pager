@@ -725,3 +725,79 @@ def test_h5_arbeiter_gibt_auf_und_macht_weiter(tmp_path, monkeypatch):
     bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 99}))
     bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 42}))
     assert _warte_auf(lambda: _status(db)[0].get("battery_pct") == 42, 5), "Arbeiter hängt am kaputten Auftrag"
+
+
+# --------------------------------------------------------------------------- H1: Bestätigung erst nach dem Speichern
+def _quittung_senden(broker, msg_id, nutzlast=None):
+    import paho.mqtt.client as mqtt
+    pager = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="pager-h1-" + uuid.uuid4().hex[:4])
+    pager.connect("127.0.0.1", broker.port)
+    pager.loop_start()
+    pager.publish("pager/p01/ack", nutzlast or f'{{"msg_id":"{msg_id}","via":"wlan"}}', qos=1).wait_for_publish(5)
+    pager.loop_stop()
+    pager.disconnect()
+
+
+def _quittiert(db, msg_id):
+    with pager_app.db_verbinden(db) as con:
+        return con.execute("SELECT quittiert FROM nachrichten WHERE msg_id = ?", (msg_id,)).fetchone()[0]
+
+
+def test_h1_wartende_quittung_uebersteht_neustart(tmp_path, broker, monkeypatch):
+    """Datenbank gesperrt, die Quittung wartet in der Schlange, dann endet die Website. Weil sie
+    die Quittung beim Broker noch nicht bestätigt hat, liefert er sie nach dem Neustart erneut."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    msg_id, _ = pager_app.meldung_anlegen(db, "p01", "normal", "x", "anna")
+    echt = pager_app.verarbeite_eingang
+
+    def immer_gesperrt(*a, **k):
+        raise pager_app.sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", immer_gesperrt)
+    monkeypatch.setattr(pager_app, "_wartezeit", lambda versuch: 30)
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-h1")
+    _quittung_senden(broker, msg_id)
+    assert _warte_auf(lambda: len(bruecke._ws) == 1, 5)
+    bruecke.stoppen()                                    # Website endet, Quittung nur im Speicher
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", echt)
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-h1")
+    try:
+        assert _warte_auf(lambda: _quittiert(db, msg_id), 10), "Quittung nach Neustart verloren"
+    finally:
+        bruecke.stoppen()
+
+
+def test_h1_kaputte_quittung_wird_trotzdem_bestaetigt(tmp_path, broker, monkeypatch):
+    """Verworfene kaputte Daten werden beim Broker bestätigt, sonst kämen sie nach jedem
+    Neustart wieder."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    echt = pager_app.verarbeite_eingang
+
+    def wirft(*a, **k):                                   # Fehler beim Verarbeiten, kein Sperrfehler
+        raise ValueError("kaputt")
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", wirft)
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-h1b")
+    _quittung_senden(broker, None, nutzlast=b'{"msg_id":"20261222-0001"}')
+    time.sleep(0.5)
+    bruecke.stoppen()
+    gesehen = []
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", lambda *a, **k: gesehen.append(a[1]) or echt(*a, **k))
+    _app, bruecke, _ = _website(tmp_path, broker, monkeypatch, db=db, client_id="web-h1b")
+    try:
+        time.sleep(1)
+        assert gesehen == [], f"kaputte Quittung erneut zugestellt: {gesehen}"
+    finally:
+        bruecke.stoppen()
+
+
+def test_h1_volle_schlange_behaelt_quittungen_und_neuesten_status(tmp_path, monkeypatch):
+    db, bruecke = _bruecke_mit_fehlern(tmp_path, monkeypatch, lambda n, p: True)
+    monkeypatch.setattr(pager_app, "_wartezeit", lambda versuch: 30)
+    for i in range(pager_app.MAX_WARTESCHLANGE + 1):
+        bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": i % 100, "n": i}))
+    bruecke._on_message(None, None, _nachricht("pager/p01/ack", {"msg_id": "20261222-0001"}))
+    arten = [e[0][1].split("/")[-1] for e in bruecke._ws]
+    assert "ack" in arten, "Quittung bei voller Schlange verworfen"
+    status = [json.loads(e[0][2]) for e in bruecke._ws if e[0][1].endswith("/status")]
+    assert status[-1]["n"] == pager_app.MAX_WARTESCHLANGE, "neuester Status fehlt"
