@@ -77,13 +77,18 @@ def kopf_aus(zeit_iso: str) -> str:
     return f"{t[11:16]} {t[8:10]}.{t[5:7]}."
 
 
-def display_seiten(text: str, zeit_iso: str = "", hoch: bool = False) -> list[list[str]]:
-    """Alle Seiten einer Meldung, je 8 Zeilen: Kopfzeile + 7 Textzeilen."""
+def display_seiten(text: str, zeit_iso: str = "", hoch: bool = False,
+                   lautlos: bool = False) -> list[list[str]]:
+    """Alle Seiten einer Meldung, je 8 Zeilen: Kopfzeile + 7 Textzeilen.
+    Kopfzeile wie meldungZeichnen() in der Firmware: x = lautlos (Spalte 15), ! = hoch (17),
+    ▲/▼ = weitere Seiten (19/20)."""
     zeilen = display_zeilen(text)
     anzahl = max(1, -(-len(zeilen) // TEXTZEILEN))
     seiten = []
     for s in range(anzahl):
         kopf = list(kopf_aus(zeit_iso).ljust(DISPLAY_BREITE))
+        if lautlos:
+            kopf[15] = "x"
         if hoch:
             kopf[17] = "!"
         if s > 0:
@@ -180,6 +185,10 @@ class Simulator:
         if self.doppelt.schon_bekannt(n["msg_id"]):
             print(f"· {n['msg_id']} schon bekannt, ignoriert")
             return
+        self.anzeigen(n)
+
+    def anzeigen(self, n: dict) -> None:
+        """Neue Meldung im Terminal zeigen und (je nach Einstellung) quittieren."""
         alarm = "!!! ALARM !!!" if n["prio"] == "hoch" else "Neue Nachricht"
         print("\n" + "=" * 48)
         print(f" 📳  {alarm}   [{n['msg_id']}]")
@@ -254,8 +263,16 @@ def argumente(argv=None):
     p.add_argument("--keine-quittung", action="store_true")
     p.add_argument("--lautlos", action="store_true", help="Piepser aus, nur Vibration")
     p.add_argument("--status", type=float, default=60.0, help="Status alle n Sekunden")
+    p.add_argument("--fenster", action="store_true",
+                   help="Pager als Fenster mit Display und Tastern (braucht tkinter)")
+    p.add_argument("--ohne-ton", action="store_true", help="im Fenster nicht piepen (nur Windows piept)")
     return p.parse_args(argv)
 
 
 if __name__ == "__main__":
-    Simulator(argumente()).run()
+    a = argumente()
+    if a.fenster:
+        from pager_fenster import fenster_starten
+        fenster_starten(a)
+    else:
+        Simulator(a).run()

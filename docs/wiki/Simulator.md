@@ -19,6 +19,7 @@ Der Simulator ist ein kleines Python-Programm, das sich **gegenüber dem Broker 
 - [Installation](#installation)
 - [Starten](#starten)
 - [Alle Optionen](#alle-optionen)
+- [Als Fenster mit Tastern](#als-fenster-mit-tastern)
 - [Was im Fenster erscheint](#was-im-fenster-erscheint)
 - [Was der Simulator an den Broker schickt](#was-der-simulator-an-den-broker-schickt)
 - [Testszenarien](#testszenarien)
@@ -143,6 +144,9 @@ Beenden mit **`Strg + C`**.
 | `--manuell` | aus | erst quittieren, wenn im Fenster **Enter** gedrückt wird |
 | `--keine-quittung` | aus | nie quittieren |
 | `--status SEK` | `60` | Abstand der Statusmeldungen in Sekunden |
+| `--lautlos` | aus | Piepser aus, nur Vibration (Kopfzeile zeigt `x`) |
+| `--fenster` | aus | Pager als eigenes Fenster mit Display, LED und Tastern statt im Terminal |
+| `--ohne-ton` | aus | im Fenster nicht piepen (Ton gibt es nur unter Windows) |
 
 **Quittungsarten im Vergleich:**
 
@@ -164,6 +168,29 @@ python pager_sim.py --keine-quittung --status 5
 ```
 
 ---
+
+## Als Fenster mit Tastern
+
+```bash
+python pager_sim.py --fenster
+```
+
+![Pager-Simulator als Fenster mit einer Einsatzmeldung](../bilder/simulator-fenster.png)
+
+Das Fenster verhält sich wie die Firmware:
+
+| Was | Wie beim echten Pager |
+|---|---|
+| Display | OLED weiß auf schwarz, Kopfzeile invertiert mit Uhrzeit, Datum, `x` (lautlos), `!` (hoch), `▲`/`▼` (Seiten); 7 Zeilen à 21 Zeichen |
+| Alarm | LED blinkt und das Gehäuse „vibriert“ 500 ms an / 500 ms aus, nach 60 s von selbst aus |
+| Ton | unter Windows Wechselton 4000/3200 Hz (hoch) bzw. 3 kurze Pieps alle 5 s (normal); sonst nur das Symbol ♪ |
+| Taster 1 kurz | Alarm aus und quittieren (`"via": "sim"`) |
+| Taster 1 lang (1 s) | Display aus und wieder ein |
+| Taster 2 kurz | nächste Seite; schaltet ein ausgeschaltetes Display ein |
+| Taster 2 lang (1 s) | lautlos ein/aus |
+| Mehrere Meldungen | nur die neueste ist offen, wie in der Firmware ([#45](https://github.com/ARB-Tester-DP-1/pager/issues/45)) |
+
+Bedienung mit der Maus (klicken bzw. gedrückt halten) oder mit den Tasten `1` und `2` (halten = lang); `Esc` beendet. Die Logik steckt in `PagerZustand` (`tools/simulator/pager_fenster.py`) und ist ohne Fenster getestet (`test_pager_fenster.py`).
 
 ## Was im Fenster erscheint
 
