@@ -175,7 +175,7 @@ python pager_sim.py --keine-quittung --status 5
 python pager_sim.py --fenster
 ```
 
-![Pager-Simulator als Fenster mit einer Einsatzmeldung](../bilder/simulator-fenster.png)
+![Pager-Simulator als Fenster mit einer Einsatzmeldung](https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/bilder/simulator-fenster.png?raw=true)
 
 Das Fenster verhält sich wie die Firmware:
 
