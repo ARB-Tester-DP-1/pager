@@ -164,9 +164,12 @@ def fenster_starten(args) -> None:
     ton = Ton(zustand, not args.ohne_ton)
 
     # ---------------- Farben und Maße
-    HINTERGRUND, GEHAEUSE, KANTE = "#16181b", "#2b2e34", "#41454d"
-    PIXEL, AUS = "#e8f4ff", "#05070a"           # OLED: hellblau-weiß auf schwarz
-    ROT, ROT_AUS, GRAU, GRUEN = "#ff3b30", "#4a1a18", "#9aa0a8", "#34c759"
+    HINTERGRUND = "#101114"
+    GEH_OBEN, GEH_UNTEN, KANTE, KANTE_HELL = "#353a42", "#1c1f24", "#0a0b0d", "#4b515b"
+    PIXEL, AUS = "#eaf6ff", "#020304"           # OLED: hellblau-weiß auf schwarz
+    ROT_AN, ROT_AUS = "#ff2d20", "#3a1210"
+    AKZENT = "#c8352a"                          # Feuerwehrrot als schmale Linie
+    SCHRIFT_GRAU, GRUEN, GELB, ROT = "#8b929c", "#3ccf6e", "#f5c542", "#ff5a4f"
 
     root = tk.Tk()
     root.title(f"Pager {args.id}")
@@ -175,61 +178,134 @@ def fenster_starten(args) -> None:
 
     familien = set(tkfont.families())
     mono = next((f for f in ("Consolas", "DejaVu Sans Mono", "Menlo", "Courier New") if f in familien), "Courier")
-    schrift = tkfont.Font(family=mono, size=-20)
-    zeichen_b, zeile_h = schrift.measure("M"), schrift.metrics("linespace") + 2
-    klein = tkfont.Font(family="Segoe UI" if "Segoe UI" in familien else "DejaVu Sans", size=-12)
-    taste_schrift = tkfont.Font(family=klein.actual("family"), size=-22, weight="bold")
+    sans = next((f for f in ("Segoe UI", "Helvetica Neue", "DejaVu Sans", "Arial") if f in familien), "TkDefaultFont")
+    schrift = tkfont.Font(family=mono, size=-19)
+    zeichen_b, zeile_h = schrift.measure("M"), schrift.metrics("linespace") + 1
+    klein = tkfont.Font(family=sans, size=-11)
+    klein_fett = tkfont.Font(family=sans, size=-11, weight="bold")
+    marke = tkfont.Font(family=sans, size=-12, weight="bold")
+    taste_schrift = tkfont.Font(family=sans, size=-20, weight="bold")
 
-    disp_b, disp_h = DISPLAY_BREITE * zeichen_b + 16, DISPLAY_ZEILEN * zeile_h + 12
-    rand = 34
-    breite = disp_b + 2 * rand + 24
-    hoehe = disp_h + 330
-    c = tk.Canvas(root, width=breite + 24, height=hoehe + 24, bg=HINTERGRUND, highlightthickness=0)
+    disp_b, disp_h = DISPLAY_BREITE * zeichen_b + 18, DISPLAY_ZEILEN * zeile_h + 14
+    rand = 30
+    breite = disp_b + 2 * rand + 28
+    hoehe = disp_h + 300
+    c = tk.Canvas(root, width=breite + 40, height=hoehe + 40, bg=HINTERGRUND, highlightthickness=0)
     c.pack()
 
+    def mischen(a: str, b: str, f: float) -> str:
+        a, b = [int(a[i:i + 2], 16) for i in (1, 3, 5)], [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#%02x%02x%02x" % tuple(round(x + (y - x) * f) for x, y in zip(a, b))
+
     def abgerundet(x0, y0, x1, y1, r, **kw):
-        p = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
-             x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
-        return c.create_polygon(p, smooth=True, **kw)
+        """Rechteck mit echten Kreisbögen als Ecken (passt genau zu verlauf())."""
+        import math
+        r = min(r, (x1 - x0) / 2, (y1 - y0) / 2)
+        p = []
+        for cx, cy, start in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90),
+                              (x0 + r, y0 + r, 180)):
+            for i in range(17):
+                w = math.radians(start + i * 90 / 16)
+                p += [cx + r * math.cos(w), cy + r * math.sin(w)]
+        return c.create_polygon(p, **kw)
 
-    # Gehäuse (alles mit Tag „pager“, damit es zusammen vibrieren kann)
-    ox, oy = 12, 12
-    abgerundet(ox, oy, ox + breite, oy + hoehe, 36, fill=GEHAEUSE, outline=KANTE, width=2, tags="pager")
-    c.create_text(ox + rand, oy + 30, text=f"PAGER  {args.id.upper()}", anchor="w", fill=GRAU,
-                  font=klein, tags="pager")
-    led = c.create_oval(ox + breite - rand - 16, oy + 22, ox + breite - rand, oy + 38,
-                        fill=ROT_AUS, outline="#000", tags="pager")
+    def verlauf(x0, y0, x1, y1, r, oben, unten, tags, schritt=2):
+        """Senkrechter Farbverlauf in einem abgerundeten Rechteck (Tk kennt keine Verläufe)."""
+        h = y1 - y0
+        for y in range(int(y0), int(y1), schritt):
+            dy = min(y - y0, y1 - y)
+            einzug = r - (r * r - (r - dy) ** 2) ** 0.5 if dy < r else 0
+            c.create_line(x0 + einzug, y, x1 - einzug, y, fill=mischen(oben, unten, (y - y0) / h),
+                          width=schritt, tags=tags)
 
-    # Display
-    dx, dy = ox + rand + 12, oy + 58
-    abgerundet(dx - 10, dy - 10, dx + disp_b + 10, dy + disp_h + 10, 10, fill="#0b0c0e", outline="#000",
+    ox, oy = 20, 20
+    # Schatten unter dem Gerät
+    for i in range(10, 0, -1):
+        abgerundet(ox - i + 6, oy - i + 10, ox + breite + i + 6, oy + hoehe + i + 10, 44 + i,
+                   fill=mischen(HINTERGRUND, "#000000", 0.08 * (11 - i)), outline="", tags="pager")
+    # Gehäuse mit Verlauf, dunkler Außenkante und heller Lichtkante
+    abgerundet(ox - 2, oy - 2, ox + breite + 2, oy + hoehe + 2, 46, fill=KANTE, outline="", tags="pager")
+    verlauf(ox, oy, ox + breite, oy + hoehe, 44, GEH_OBEN, GEH_UNTEN, "pager")
+    abgerundet(ox + 3, oy + 3, ox + breite - 3, oy + hoehe - 3, 41, fill="", outline=KANTE_HELL, width=1,
                tags="pager")
-    c.create_rectangle(dx, dy, dx + disp_b, dy + disp_h, fill=AUS, outline="", tags="pager")
-    tx, ty = dx + 8, dy + 6
-    kopf_balken = c.create_rectangle(tx - 2, ty, tx + DISPLAY_BREITE * zeichen_b + 2, ty + zeile_h - 1,
+
+    # Oben: Lautsprecherschlitze, Marke, LED
+    mitte = ox + breite / 2
+    for i in range(-3, 4):
+        x = mitte + i * 12
+        c.create_line(x, oy + 16, x, oy + 28, fill="#0d0e10", width=4, capstyle="round", tags="pager")
+    c.create_text(ox + rand, oy + 24, text="PAGER", anchor="w", fill=SCHRIFT_GRAU, font=marke, tags="pager")
+    c.create_text(ox + rand + marke.measure("PAGER ") + 2, oy + 24, text=args.id.upper(), anchor="w",
+                  fill="#5d636d", font=marke, tags="pager")
+    lx, ly = ox + breite - rand - 6, oy + 22
+    led_schein = [c.create_oval(lx - r, ly - r, lx + r, ly + r, fill="", outline="", tags="pager")
+                  for r in (16, 12, 9)]
+    c.create_oval(lx - 7, ly - 7, lx + 7, ly + 7, fill="#0b0b0c", outline="", tags="pager")
+    led = c.create_oval(lx - 5, ly - 5, lx + 5, ly + 5, fill=ROT_AUS, outline="", tags="pager")
+    led_glanz = c.create_oval(lx - 3, ly - 4, lx - 0, ly - 1, fill="#6b2a26", outline="", tags="pager")
+
+    # Display: glänzender Rahmen, darin das OLED
+    dx, dy = ox + rand + 14, oy + 54
+    abgerundet(dx - 14, dy - 14, dx + disp_b + 14, dy + disp_h + 14, 16, fill="#050506", outline="#000",
+               tags="pager")
+    c.create_line(dx - 6, dy - 12, dx + disp_b + 6, dy - 12, fill="#2a2d33", width=1, tags="pager")  # Lichtkante
+    c.create_rectangle(dx, dy, dx + disp_b, dy + disp_h, fill=AUS, outline="#15171a", tags="pager")
+    tx, ty = dx + 9, dy + 7
+    kopf_balken = c.create_rectangle(tx - 3, ty, tx + DISPLAY_BREITE * zeichen_b + 3, ty + zeile_h - 1,
                                      fill=AUS, outline="", tags="pager")
     zeilen = [c.create_text(tx, ty + i * zeile_h, text="", anchor="nw", font=schrift, fill=PIXEL,
                             tags="pager") for i in range(DISPLAY_ZEILEN)]
+    # schmale rote Linie unter dem Display
+    c.create_line(dx + 30, dy + disp_h + 26, dx + disp_b - 30, dy + disp_h + 26, fill=AKZENT, width=2,
+                  capstyle="round", tags="pager")
 
-    # Statuszeile
-    sy = dy + disp_h + 26
-    status = c.create_text(ox + rand, sy, text="", anchor="w", fill=GRAU, font=klein, tags="pager")
-    meldung_text = c.create_text(ox + rand, sy + 22, text="", anchor="w", fill=GRAU, font=klein, tags="pager")
+    # Statussymbole: Verbindung (Balken), Akku, lautlos, Ton; darunter eine Meldungszeile
+    sy = dy + disp_h + 48
+    balken = [c.create_rectangle(ox + rand + 2 + i * 6, sy + 6 - i * 4, ox + rand + 6 + i * 6, sy + 10,
+                                 fill="", outline=SCHRIFT_GRAU, tags="pager") for i in range(3)]
+    netz_text = c.create_text(ox + rand + 26, sy + 4, text="", anchor="w", fill=SCHRIFT_GRAU, font=klein,
+                              tags="pager")
+    ax = ox + breite - rand - 30
+    c.create_rectangle(ax, sy - 2, ax + 26, sy + 10, outline=SCHRIFT_GRAU, tags="pager")
+    c.create_rectangle(ax + 26, sy + 1, ax + 29, sy + 7, fill=SCHRIFT_GRAU, outline="", tags="pager")
+    akku_fuellung = c.create_rectangle(ax + 2, sy, ax + 24, sy + 8, fill=GRUEN, outline="", tags="pager")
+    akku_text = c.create_text(ax - 6, sy + 4, text="", anchor="e", fill=SCHRIFT_GRAU, font=klein, tags="pager")
+    plakette = abgerundet(mitte - 34, sy - 4, mitte + 34, sy + 12, 8, fill="", outline="", tags="pager")
+    plakette_text = c.create_text(mitte, sy + 4, text="", fill="#111", font=klein_fett, tags="pager")
+    meldung_text = c.create_text(mitte, sy + 30, text="", fill=SCHRIFT_GRAU, font=klein, tags="pager")
 
-    # Taster
+    # Taster: körperliche Tasten mit Schatten, hellerer Oberseite und Einsinken beim Drücken
     tasten = {}
-    tb, th, ty0 = (breite - 2 * rand - 24) // 2, 92, sy + 56
-    for nr, (kurz, lang) in {1: ("quittieren", "Display"), 2: ("blättern", "lautlos")}.items():
-        x0 = ox + rand + (nr - 1) * (tb + 24)
-        flaeche = abgerundet(x0, ty0, x0 + tb, ty0 + th, 18, fill="#3a3e46", outline="#555a63", width=2,
-                             tags=("pager", f"t{nr}"))
-        c.create_text(x0 + tb / 2, ty0 + 30, text=str(nr), fill="#ffffff", font=taste_schrift,
-                      tags=("pager", f"t{nr}"))
-        c.create_text(x0 + tb / 2, ty0 + 62, text=f"kurz: {kurz}\nlang: {lang}", fill=GRAU, font=klein,
-                      justify="center", tags=("pager", f"t{nr}"))
-        tasten[nr] = flaeche
-    c.create_text(ox + breite / 2, ty0 + th + 26, text="Tastatur: 1 und 2 (halten = lang) · Esc beendet",
-                  fill="#6b7079", font=klein, tags="pager")
+    tb, th = (breite - 2 * rand - 26) // 2, 64
+    ty0 = sy + 52
+    for nr, (symbol, kurz, lang) in {1: ("✓", "QUITTIEREN", "lang: Display"),
+                                     2: ("▼", "BLÄTTERN", "lang: lautlos")}.items():
+        x0 = ox + rand + (nr - 1) * (tb + 26)
+        abgerundet(x0 - 1, ty0 + 3, x0 + tb + 1, ty0 + th + 5, 22, fill="#08090a", outline="", tags="pager")
+        teile = [abgerundet(x0, ty0, x0 + tb, ty0 + th, 22, fill="#2e3238", outline="#4a4f58", width=1,
+                            tags=("pager", f"t{nr}")),
+                 abgerundet(x0 + 6, ty0 + 3, x0 + tb - 6, ty0 + th / 2 - 2, 16, fill="#33373e", outline="",
+                            tags=("pager", f"t{nr}")),
+                 c.create_text(x0 + 30, ty0 + th / 2, text=str(nr), fill="#6d737d", font=klein_fett,
+                               tags=("pager", f"t{nr}")),
+                 c.create_text(x0 + tb / 2 + 8, ty0 + th / 2 - 1, text=symbol, fill="#f2f4f7",
+                               font=taste_schrift, tags=("pager", f"t{nr}"))]
+        c.create_text(x0 + tb / 2, ty0 + th + 20, text=kurz, fill=SCHRIFT_GRAU, font=klein_fett, tags="pager")
+        c.create_text(x0 + tb / 2, ty0 + th + 35, text=lang, fill="#5d636d", font=klein, tags="pager")
+        tasten[nr] = teile
+    c.create_text(mitte, oy + hoehe - 18, text="Tasten 1 und 2 · halten = lang · Esc beendet",
+                  fill="#4d525b", font=klein, tags="pager")
+    tasten_unten: set[int] = set()
+
+    def taste_zeigen(nr, unten):
+        if (nr in tasten_unten) == unten:
+            return
+        flaeche, glanz = tasten[nr][0], tasten[nr][1]
+        for teil in tasten[nr]:
+            c.move(teil, 0, 3 if unten else -3)
+        c.itemconfigure(flaeche, fill="#24272c" if unten else "#2e3238")
+        c.itemconfigure(glanz, fill="#292c32" if unten else "#33373e")
+        (tasten_unten.add if unten else tasten_unten.discard)(nr)
 
     # ---------------- Bedienung
     gedrueckt: dict[int, float] = {}
@@ -241,11 +317,11 @@ def fenster_starten(args) -> None:
         if nr in gedrueckt:
             return                                   # Tastatur-Wiederholung beim Halten
         gedrueckt[nr] = time.monotonic()
-        c.itemconfigure(tasten[nr], fill="#262930")
+        taste_zeigen(nr, True)
 
     def taster_hoch(nr):
         seit = gedrueckt.pop(nr, None)
-        c.itemconfigure(tasten[nr], fill="#3a3e46")
+        taste_zeigen(nr, False)
         if seit is None or nr in lang_gemeldet:
             lang_gemeldet.discard(nr)
             return
@@ -316,18 +392,37 @@ def fenster_starten(args) -> None:
             c.itemconfigure(z, text=bild[i] if i < len(bild) else "", fill=AUS if i == 0 else PIXEL)
         c.itemconfigure(kopf_balken, fill=PIXEL if bild else AUS)
         vib = zustand.vibration(t)
-        c.itemconfigure(led, fill=ROT if vib else ROT_AUS)
-        # „Vibration“: das ganze Gehäuse zittert im Takt des Motors
+        # LED mit Lichtschein
+        c.itemconfigure(led, fill=ROT_AN if vib else ROT_AUS)
+        c.itemconfigure(led_glanz, fill="#ffb3ad" if vib else "#6b2a26")
+        for i, schein in enumerate(led_schein):
+            c.itemconfigure(schein, fill=mischen(GEH_OBEN, ROT_AN, (0.18, 0.35, 0.6)[i]) if vib else "")
+        # „Vibration“: das ganze Gerät zittert im Takt des Motors
         ziel = (2 if int(t * 40) % 2 else -2) if vib else 0
         if ziel != versatz[0]:
             c.move("pager", ziel - versatz[0], 0)
             versatz[0] = ziel
-        teile = ["● verbunden" if verbunden[0] else "○ nicht verbunden", f"Akku {int(sim.akku)} %"]
+        # Verbindung
+        for b in balken:
+            c.itemconfigure(b, fill=GRUEN if verbunden[0] else "", outline=GRUEN if verbunden[0] else SCHRIFT_GRAU)
+        c.itemconfigure(netz_text, text="verbunden" if verbunden[0] else "keine Verbindung",
+                        fill=GRUEN if verbunden[0] else ROT)
+        # Akku
+        pct = max(0, min(100, int(sim.akku)))
+        x0 = c.coords(akku_fuellung)[0]
+        c.coords(akku_fuellung, x0, c.coords(akku_fuellung)[1], x0 + 22 * pct / 100, c.coords(akku_fuellung)[3])
+        c.itemconfigure(akku_fuellung, fill=GRUEN if pct >= 50 else GELB if pct >= 20 else ROT)
+        c.itemconfigure(akku_text, text=f"{pct} %")
+        # Plakette in der Mitte: lautlos oder Ton
         if zustand.lautlos:
-            teile.append("lautlos")
-        elif zustand.ton(t):
-            teile.append("♪ Ton" if ton.verfuegbar else "♪ (ohne Ton)")
-        c.itemconfigure(status, text="   ".join(teile), fill=GRUEN if verbunden[0] else GRAU)
+            c.itemconfigure(plakette, fill=GELB)
+            c.itemconfigure(plakette_text, text="LAUTLOS", fill="#1a1a1a")
+        elif zustand.ton(t) or (zustand.alarm_aktiv(t) and not ton.verfuegbar):
+            c.itemconfigure(plakette, fill="#3a3f47")
+            c.itemconfigure(plakette_text, text="♪ TON" if ton.verfuegbar else "♪ ohne Ton", fill="#e6e8eb")
+        else:
+            c.itemconfigure(plakette, fill="")
+            c.itemconfigure(plakette_text, text="")
         c.itemconfigure(meldung_text, text=hinweis[0])
         root.after(33, zeichnen)
 
