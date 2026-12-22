@@ -218,6 +218,12 @@ def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None)
     return json.dumps(daten, ensure_ascii=False)
 
 
+# Zeitabgleich vor dem Nachsenden (H2): Der Pi hat keine Uhrenbatterie. Ohne Abgleich kann ein
+# Stunden alter Alarm „frisch“ aussehen. systemd-timesyncd legt die Datei an, sobald die Uhr
+# gestellt ist. Gibt es den Ordner nicht (kein timesyncd, z. B. Windows), entfällt die Prüfung;
+# PAGER_ZEITABGLEICH=aus schaltet sie ab.
+ZEITABGLEICH_ORDNER = Path("/run/systemd/timesync")
+ZEITABGLEICH_WARTEN_S = 120
 ZUKUNFT_TOLERANZ_S = 120  # so weit darf eine Meldung „in der Zukunft“ liegen (Uhr leicht verstellt)
 NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
 
@@ -418,6 +424,20 @@ def _wartezeit(versuch: int) -> float:
     return min(2 ** versuch * 0.2, 30)
 
 
+def uhr_abgeglichen(warten_s: float | None = None) -> bool:
+    """True, wenn die Uhr abgeglichen ist oder sich das nicht prüfen lässt. Wartet bis zu
+    warten_s Sekunden auf den Abgleich (nur beim ersten Aufruf, danach ist das Ergebnis fest)."""
+    if os.getenv("PAGER_ZEITABGLEICH", "auto").lower() == "aus" or not ZEITABGLEICH_ORDNER.is_dir():
+        return True
+    frist = time.monotonic() + (ZEITABGLEICH_WARTEN_S if warten_s is None else warten_s)
+    while True:
+        if (ZEITABGLEICH_ORDNER / "synchronized").exists():
+            return True
+        if time.monotonic() >= frist:
+            return False
+        time.sleep(min(1.0, max(0.05, frist - time.monotonic())))
+
+
 class MqttBruecke:
     """Verbindet die Website mit dem Broker.
 
@@ -494,6 +514,12 @@ class MqttBruecke:
                 time.sleep(_wartezeit(versuch))
         else:
             print("Nachsenden aufgegeben: Datenbank dauerhaft gesperrt", file=sys.stderr)
+            return
+        if auswahl and not uhr_abgeglichen():                 # einmal prüfen, bis 2 min warten
+            # Alter unbekannt: lieber nicht senden als einen alten Alarm als neu ausgeben
+            print("Uhr nicht abgeglichen: wartende Meldungen werden nicht nachgesendet", file=sys.stderr)
+            for z in auswahl:
+                zustand_setzen(self.db_pfad, z["msg_id"], "fehler")
             return
         for z in auswahl:
             einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None

@@ -322,3 +322,43 @@ def test_f4_dienst_startet_erst_nach_zeitabgleich():
     unit = text[text.index("/etc/systemd/system/pager-web.service"):].split("```ini", 1)[1].split("```", 1)[0]
     assert "time-sync.target" in unit
     assert "systemd-time-wait-sync" in text
+
+
+# --------------------------------------------------------------------------- H2 Zeitabgleich vor dem Nachsenden
+def _h2_bruecke(umgebung, monkeypatch, ordner, synchron, einstellung="auto"):
+    _, _, db = umgebung
+    jung = _wartet(db, "jung", pager_app.jetzt())
+    monkeypatch.setattr(pager_app, "ZEITABGLEICH_ORDNER", ordner)
+    monkeypatch.setattr(pager_app, "ZEITABGLEICH_WARTEN_S", 0.3)
+    monkeypatch.setenv("PAGER_ZEITABGLEICH", einstellung)
+    if synchron:
+        (ordner / "synchronized").write_text("")
+    bruecke = pager_app.MqttBruecke(db)
+    gesendet = []
+    bruecke.publish = lambda topic, payload, **k: gesendet.append(json.loads(payload)["msg_id"])
+    bruecke._nachsenden()
+    return db, jung, gesendet
+
+
+def test_h2_ohne_zeitabgleich_nichts_nachsenden(umgebung, monkeypatch, tmp_path):
+    (tmp_path / "timesync").mkdir()
+    db, jung, gesendet = _h2_bruecke(umgebung, monkeypatch, tmp_path / "timesync", synchron=False)
+    assert gesendet == [] and zeile(db, jung)["zustand"] == "fehler"
+
+
+def test_h2_mit_zeitabgleich_nachsenden(umgebung, monkeypatch, tmp_path):
+    (tmp_path / "timesync").mkdir()
+    db, jung, gesendet = _h2_bruecke(umgebung, monkeypatch, tmp_path / "timesync", synchron=True)
+    assert gesendet == [jung]
+
+
+def test_h2_ohne_timesyncd_keine_pruefung(umgebung, monkeypatch, tmp_path):
+    db, jung, gesendet = _h2_bruecke(umgebung, monkeypatch, tmp_path / "gibt-es-nicht", synchron=False)
+    assert gesendet == [jung]
+
+
+def test_h2_pruefung_abschaltbar(umgebung, monkeypatch, tmp_path):
+    (tmp_path / "timesync").mkdir()
+    db, jung, gesendet = _h2_bruecke(umgebung, monkeypatch, tmp_path / "timesync", synchron=False,
+                                     einstellung="aus")
+    assert gesendet == [jung]

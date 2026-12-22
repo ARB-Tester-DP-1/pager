@@ -1130,7 +1130,7 @@ Im Editor zwischen den Kommentarzeilen eintragen und speichern:
 TimeoutStartSec=120
 ```
 
-Nach spätestens 2 min startet die Website dann auch ohne Zeitabgleich (der Dienst nutzt `Wants`, nicht `Requires`). Geht die Uhr dann deutlich falsch, sendet die Website alte Meldungen nicht nach (siehe Wiki, Website).
+Nach spätestens 2 min startet die Website dann auch ohne Zeitabgleich (der Dienst nutzt `Wants`, nicht `Requires`). Meldungen, die vor dem Neustart noch nicht beim Broker angekommen waren, sendet sie dann **nicht** nach, sondern markiert sie als „nicht gesendet“: ohne abgeglichene Uhr lässt sich ihr Alter nicht feststellen. Geprüft wird das über die Datei `/run/systemd/timesync/synchronized`, die `systemd-timesyncd` anlegt.
 
 ```bash
 sudo systemctl daemon-reload
