@@ -2,7 +2,7 @@
 
 ## Automatisch bei jedem Push
 
-GitHub Actions ([`.github/workflows/build.yml`](https://github.com/ARB-Tester-DP-1/pager/blob/main/.github/workflows/build.yml)) führt fünf Jobs aus:
+GitHub Actions ([`.github/workflows/build.yml`](https://github.com/ARB-Tester-DP-1/pager/blob/main/.github/workflows/build.yml)) führt sechs Jobs aus:
 
 | Job | Prüft |
 |---|---|
@@ -11,6 +11,7 @@ GitHub Actions ([`.github/workflows/build.yml`](https://github.com/ARB-Tester-DP
 | Sender (Python) | `sender.py` kompiliert, Kürzen auf 64 Byte UTF-8 funktioniert |
 | Website und Simulator (Tests) | pytest für Website, Simulator und Rechner; Website-Tests auch mit echtem Mosquitto (Pflicht in CI) und echter Waitress-Instanz |
 | Links in der Dokumentation | relative Links und Anker in allen Markdown-Dateien |
+| Projektseite (mkdocs --strict) | baut die GitHub-Pages-Seite wie `pages.yml`, aber bei jedem Push und ohne zu veröffentlichen; Bilder im Wiki deshalb immer als `https://github.com/ARB-Tester-DP-1/pager/blob/main/docs/bilder/…?raw=true` einbinden |
 
 Das Abzeichen oben in der README zeigt den Stand von `main`. Schlägt ein Job fehl, verschickt GitHub eine Mail.
 

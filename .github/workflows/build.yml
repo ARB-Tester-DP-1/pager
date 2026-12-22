@@ -75,6 +75,20 @@ jobs:
           (cd tools/simulator && python -m pytest -q)
           (cd tools/rechner && python -m pytest -q)
 
+  pages:
+    # Baut die Projektseite wie pages.yml, aber bei JEDEM Push (auch dev) und ohne zu
+    # veröffentlichen: so fällt ein Fehler schon im PR auf, nicht erst nach dem Merge.
+    name: Projektseite (mkdocs --strict)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r .github/requirements-pages.txt
+      - run: python .github/scripts/pages_prep.py
+      - run: mkdocs build --strict
+
   links:
     name: Links in der Dokumentation
     runs-on: ubuntu-latest
