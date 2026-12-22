@@ -574,13 +574,20 @@ def test_f2_quittung_bei_gesperrter_datenbank_wird_nachgetragen(tmp_path, broker
         bruecke.stoppen()
 
 
-def test_f2_kaputte_daten_werden_nicht_wiederholt(tmp_path):
+def test_f2_kaputte_daten_werden_nicht_wiederholt(tmp_path, monkeypatch):
+    """Kaputte Daten (hier: ValueError beim Verarbeiten) werden verworfen, nicht eingereiht."""
     db = str(tmp_path / "t.db")
     pager_app.db_anlegen(db, ["p01"])
     bruecke = pager_app.MqttBruecke(db)
-    nachricht = types.SimpleNamespace(topic="pager/p01/ack", payload=b"[" * 200_000, retain=0)
-    bruecke._on_message(None, None, nachricht)          # wirft nicht, plant keine Wiederholung
-    assert not [t for t in threading.enumerate() if isinstance(t, threading.Timer)]
+    aufrufe = []
+
+    def kaputt(*a, **k):
+        aufrufe.append(1)
+        raise ValueError("kaputt")
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", kaputt)
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 1}))
+    time.sleep(0.2)
+    assert aufrufe == [1] and not bruecke._ws and bruecke._arbeiter is None
 
 
 def test_f3_nachsenden_ueberlebt_gesperrte_datenbank(tmp_path, broker, monkeypatch):
@@ -676,3 +683,45 @@ def test_g4_viele_fehler_ein_thread(tmp_path, monkeypatch):
         bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": i % 100}))
     time.sleep(0.2)
     assert threading.active_count() - vorher <= 1, threading.active_count() - vorher
+
+
+# --------------------------------------------------------------------------- H5: Warteschlange genauer prüfen
+def _bruecke_mit_fehlern(tmp_path, monkeypatch, scheitern):
+    """verarbeite_eingang wirft „database is locked“, wenn scheitern(nummer, payload) wahr ist."""
+    db = str(tmp_path / "t.db")
+    pager_app.db_anlegen(db, ["p01"])
+    echt = pager_app.verarbeite_eingang
+    zaehler = [0]
+
+    def vielleicht(db_pfad, topic, payload, **k):
+        zaehler[0] += 1
+        if scheitern(zaehler[0], payload):
+            raise pager_app.sqlite3.OperationalError("database is locked")
+        return echt(db_pfad, topic, payload, **k)
+    monkeypatch.setattr(pager_app, "verarbeite_eingang", vielleicht)
+    monkeypatch.setattr(pager_app, "_wartezeit", lambda versuch: 0.02)
+    return db, pager_app.MqttBruecke(db)
+
+
+def test_h5_arbeiter_startet_auch_beim_zweiten_mal(tmp_path, monkeypatch):
+    db, bruecke = _bruecke_mit_fehlern(tmp_path, monkeypatch, lambda n, p: n in (1, 3))
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 50}))   # 1 scheitert, 2 klappt
+    assert _warte_auf(lambda: _status(db)[0].get("battery_pct") == 50 and bruecke._arbeiter is None, 5)
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 40}))   # 3 scheitert, 4 klappt
+    assert _warte_auf(lambda: _status(db)[0].get("battery_pct") == 40, 5), "zweite Sperre: nichts gespeichert"
+
+
+def test_h5_schlange_hat_eine_grenze(tmp_path, monkeypatch):
+    db, bruecke = _bruecke_mit_fehlern(tmp_path, monkeypatch, lambda n, p: True)
+    monkeypatch.setattr(pager_app, "_wartezeit", lambda versuch: 30)
+    for i in range(pager_app.MAX_WARTESCHLANGE + 200):
+        bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": i % 100}))
+    assert len(bruecke._ws) <= pager_app.MAX_WARTESCHLANGE
+
+
+def test_h5_arbeiter_gibt_auf_und_macht_weiter(tmp_path, monkeypatch):
+    db, bruecke = _bruecke_mit_fehlern(tmp_path, monkeypatch, lambda n, p: b"99" in p)   # dieser scheitert immer
+    monkeypatch.setattr(pager_app, "MAX_WIEDERHOLUNGEN", 3)
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 99}))
+    bruecke._on_message(None, None, _nachricht("pager/p01/status", {"battery_pct": 42}))
+    assert _warte_auf(lambda: _status(db)[0].get("battery_pct") == 42, 5), "Arbeiter hängt am kaputten Auftrag"

@@ -814,8 +814,15 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         if request.method == "POST":
             name = request.form.get("name", "")[:64]          # lange Namen nicht im Speicher halten
             schluessel = (request.remote_addr or "?", name.lower())
-            adresse = (request.remote_addr or "?", "*")     # alle Namen dieser Adresse zusammen
-            if not versuch_anmelden(adresse, MAX_FEHL_ADRESSE) or not versuch_anmelden(schluessel):
+            # alle Namen dieser Adresse zusammen; None kann kein Name sein (H4)
+            adresse = (request.remote_addr or "?", None)
+            if not versuch_anmelden(adresse, MAX_FEHL_ADRESSE):
+                flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
+                return render_template("login.html"), 429
+            if not versuch_anmelden(schluessel):
+                # schon von der Namenssperre abgewiesen: zählt nicht für die Adresse (H3), sonst
+                # sperrt einer, der sich oft vertippt, alle anderen an derselben Adresse aus
+                versuch_zuruecknehmen(adresse)
                 flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
                 return render_template("login.html"), 429
             zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
