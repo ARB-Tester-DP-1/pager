@@ -11,7 +11,7 @@ Verhält sich wie die Firmware (firmware/src/main.cpp, alarm.cpp, display.cpp):
 - Wie die Firmware merkt sich der Pager nur EINE offene Meldung (#45): eine neue ersetzt sie
 
 Tastatur: 1 und 2 wie die Taster (gedrückt halten = lang), Esc beendet.
-Ton gibt es nur unter Windows (winsound); --ohne-ton schaltet ihn ab.
+Ton gibt es nur unter Windows (winsound.PlaySound mit erzeugten WAV-Dateien); --ohne-ton schaltet ihn ab.
 """
 from __future__ import annotations
 
@@ -104,31 +104,83 @@ class PagerZustand:
 
 
 # --------------------------------------------------------------------------- Fenster
+ABTASTRATE = 22050
+
+
+def ton_wav(hoch: bool, lautstaerke: float = 0.35) -> bytes:
+    """Eine Periode des Tonmusters als WAV (16 bit, mono), Abtastwert für Abtastwert aus
+    ton_zu_zeit(), also genau das Muster der Firmware: hoch 3 s, normal 5 s."""
+    import io
+    import math
+    import struct
+    import wave
+    dauer_ms = 3000 if hoch else 5000
+    phase, werte = 0.0, bytearray()
+    for i in range(ABTASTRATE * dauer_ms // 1000):
+        hz = ton_zu_zeit(hoch, i * 1000 // ABTASTRATE)
+        if hz:
+            phase += 2 * math.pi * hz / ABTASTRATE       # Phase läuft weiter: kein Knacken beim Wechsel
+            wert = int(32767 * lautstaerke * math.sin(phase))
+        else:
+            phase, wert = 0.0, 0
+        werte += struct.pack("<h", wert)
+    puffer = io.BytesIO()
+    with wave.open(puffer, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(ABTASTRATE)
+        w.writeframes(bytes(werte))
+    return puffer.getvalue()
+
+
 class Ton:
-    """Spielt die Tonmuster in einem eigenen Thread (winsound.Beep blockiert). Nur Windows."""
+    """Spielt das Tonmuster unter Windows über PlaySound (normaler Tonweg, wie Systemklänge).
+    winsound.Beep bleibt auf manchen Rechnern stumm, darum WAV-Dateien in Schleife."""
 
     def __init__(self, zustand: PagerZustand, an: bool):
         self.zustand = zustand
         self.ende = threading.Event()
         try:
             import winsound
-            self._beep = winsound.Beep
+            self._ws = winsound
         except ImportError:
-            self._beep = None
-        self.verfuegbar = an and self._beep is not None
+            self._ws = None
+        self.verfuegbar = an and self._ws is not None
         if self.verfuegbar:
+            import tempfile
+            ordner = tempfile.mkdtemp(prefix="pager-ton-")
+            self._dateien = {}
+            for hoch in (True, False):
+                pfad = f"{ordner}/ton_{'hoch' if hoch else 'normal'}.wav"
+                with open(pfad, "wb") as f:
+                    f.write(ton_wav(hoch))
+                self._dateien[hoch] = pfad
             threading.Thread(target=self._schleife, daemon=True).start()
 
     def _schleife(self) -> None:
+        laeuft = None                                     # (hoch, alarm_seit) des laufenden Tons
+        ws = self._ws
         while not self.ende.is_set():
-            hz = self.zustand.ton(time.monotonic())
-            if hz:
+            t = time.monotonic()
+            z = self.zustand
+            soll = None
+            if z.alarm_aktiv(t) and not z.lautlos and z.meldung:
+                soll = (z.meldung.get("prio") == "hoch", z.alarm_seit)
+            if soll != laeuft:
                 try:
-                    self._beep(hz, 50)
+                    if soll is None:
+                        ws.PlaySound(None, ws.SND_PURGE)
+                    else:
+                        ws.PlaySound(self._dateien[soll[0]],
+                                     ws.SND_FILENAME | ws.SND_ASYNC | ws.SND_LOOP | ws.SND_NODEFAULT)
                 except RuntimeError:
-                    time.sleep(0.05)
-            else:
-                time.sleep(0.02)
+                    pass
+                laeuft = soll
+            time.sleep(0.05)
+        try:
+            ws.PlaySound(None, ws.SND_PURGE)
+        except RuntimeError:
+            pass
 
 
 class FensterSimulator(Simulator):
