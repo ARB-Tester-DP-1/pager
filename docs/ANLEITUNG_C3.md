@@ -424,17 +424,19 @@ void loop() {
      ledcAttachPin(10, 0);
    }
    void loop() {
-     ledcWriteTone(0, 4000); delay(150);
-     ledcWriteTone(0, 3200); delay(150);
+     // Tonfolge „Einsatz“: aufsteigend, zweimal, dann Pause
+     const unsigned toene[] = {2100, 2400, 2700, 2100, 2400, 2700, 2700};
+     for (unsigned hz : toene) { ledcWriteTone(0, hz); delay(300); }
+     ledcWriteTone(0, 0); delay(900);
    }
    ```
 
-5. Es sollte ein Wechselton zu hören sein. Danach wieder die Pager-Firmware hochladen.
+5. Es sollte eine aufsteigende Tonfolge zu hören sein. Danach wieder die Pager-Firmware hochladen.
 
 | Problem | Ursache |
 |---|---|
 | kein Ton | falscher Pin, Piezo nicht an GND, aktiver statt passiver Summer (ein aktiver piept nur bei Dauerstrom und nur in seiner eigenen Tonhöhe) |
-| sehr leise | Frequenz weit weg von 4 kHz, Gehäuse des Wandlers abgedeckt |
+| sehr leise | Gehäuse des Wandlers abgedeckt; die Töne (2,1–2,7 kHz) liegen unter der lautesten Frequenz von ca. 4 kHz, zum Vergleich einmal `ledcWriteTone(0, 4000)` probieren |
 
 ---
 
@@ -557,7 +559,7 @@ sequenceDiagram
 
 - [ ] Nachricht kommt an, Text korrekt mit Umlauten
 - [ ] Motor und LED blinken, nach 60 s automatisch aus
-- [ ] Piepser: Wechselton bei „hoch“, lautlos mit Taster 2 lang
+- [ ] Piepser: Einsatz aufsteigend, Freitext auf und ab; „hoch“ alle 3 s, „normal“ alle 10 s; lautlos mit Taster 2 lang
 - [ ] Taster 1 quittiert, Quittung kommt am Pi an
 - [ ] Taster 1 lang schaltet das Display aus und ein, Taster 2 kurz blättert
 - [ ] Doppelte `msg_id` löst keinen zweiten Alarm aus

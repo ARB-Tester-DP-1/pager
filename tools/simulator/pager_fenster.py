@@ -5,7 +5,8 @@ Start:  python pager_sim.py --fenster        (alle anderen Optionen wie im Termi
 
 Verhält sich wie die Firmware (firmware/src/main.cpp, alarm.cpp, display.cpp):
 - Display 128×64 OLED: Kopfzeile invertiert, 7 Textzeilen à 21 Zeichen, seitenweise
-- Alarm: Vibration und LED 500 ms an / 500 ms aus, Ton nach Priorität, nach 60 s aus
+- Alarm: Vibration und LED 500 ms an / 500 ms aus, Tonfolge nach Art (Einsatz/Freitext) und
+  Priorität, nach 60 s aus
 - Taster 1 kurz: Alarm aus und quittieren · lang (1 s): Display aus/ein
 - Taster 2 kurz: nächste Seite (schaltet ein ausgeschaltetes Display ein) · lang: lautlos
 - Wie die Firmware merkt sich der Pager nur EINE offene Meldung (#45): eine neue ersetzt sie
@@ -84,7 +85,10 @@ class PagerZustand:
         """Frequenz in Hz oder 0, wie tonZuZeit() in firmware/include/toene.h."""
         if self.lautlos or not self.alarm_aktiv(t):
             return 0
-        return ton_zu_zeit(self.meldung.get("prio") == "hoch", int((t - self.alarm_seit) * 1000))
+        return ton_zu_zeit(self.ist_einsatz(), self.meldung.get("prio") == "hoch", int((t - self.alarm_seit) * 1000))
+
+    def ist_einsatz(self) -> bool:
+        return bool(self.meldung) and isinstance(self.meldung.get("einsatz"), dict)
 
     def seiten(self) -> list[list[str]]:
         n = self.meldung
@@ -107,20 +111,27 @@ class PagerZustand:
 ABTASTRATE = 22050
 
 
-def ton_wav(hoch: bool, lautstaerke: float = 0.35) -> bytes:
-    """Eine Periode des Tonmusters als WAV (16 bit, mono), Abtastwert für Abtastwert aus
-    ton_zu_zeit(), also genau das Muster der Firmware: hoch 3 s, normal 5 s."""
+def ton_wav(einsatz: bool, hoch: bool, lautstaerke: float = 0.35) -> bytes:
+    """Eine Periode der Tonfolge als WAV (16 bit, mono), Abtastwert für Abtastwert aus
+    ton_zu_zeit(), also genau das Muster der Firmware (hoch 3 s, normal 10 s). Weiche Flanken
+    (6 ms) und eine kleine Oberwelle machen den Klang runder als einen reinen Piep."""
     import io
     import math
     import struct
     import wave
-    dauer_ms = 3000 if hoch else 5000
+    from pager_sim import PERIODE_HOCH_MS, PERIODE_NORMAL_MS, TON_SCHRITT_MS
+    dauer_ms = PERIODE_HOCH_MS if hoch else PERIODE_NORMAL_MS
+    rampe_ms = 6.0
     phase, werte = 0.0, bytearray()
     for i in range(ABTASTRATE * dauer_ms // 1000):
-        hz = ton_zu_zeit(hoch, i * 1000 // ABTASTRATE)
+        ms = i * 1000 / ABTASTRATE
+        hz = ton_zu_zeit(einsatz, hoch, int(ms))
         if hz:
+            im_ton = ms % TON_SCHRITT_MS
+            huelle = min(1.0, im_ton / rampe_ms, (TON_SCHRITT_MS - im_ton) / rampe_ms)
             phase += 2 * math.pi * hz / ABTASTRATE       # Phase läuft weiter: kein Knacken beim Wechsel
-            wert = int(32767 * lautstaerke * math.sin(phase))
+            welle = (math.sin(phase) + 0.15 * math.sin(2 * phase)) / 1.15
+            wert = int(32767 * lautstaerke * huelle * welle)
         else:
             phase, wert = 0.0, 0
         werte += struct.pack("<h", wert)
@@ -150,11 +161,12 @@ class Ton:
             import tempfile
             ordner = tempfile.mkdtemp(prefix="pager-ton-")
             self._dateien = {}
-            for hoch in (True, False):
-                pfad = f"{ordner}/ton_{'hoch' if hoch else 'normal'}.wav"
-                with open(pfad, "wb") as f:
-                    f.write(ton_wav(hoch))
-                self._dateien[hoch] = pfad
+            for einsatz in (True, False):
+                for hoch in (True, False):
+                    pfad = f"{ordner}/ton_{'einsatz' if einsatz else 'freitext'}_{'hoch' if hoch else 'normal'}.wav"
+                    with open(pfad, "wb") as f:
+                        f.write(ton_wav(einsatz, hoch))
+                    self._dateien[(einsatz, hoch)] = pfad
             threading.Thread(target=self._schleife, daemon=True).start()
 
     def _schleife(self) -> None:
@@ -165,13 +177,13 @@ class Ton:
             z = self.zustand
             soll = None
             if z.alarm_aktiv(t) and not z.lautlos and z.meldung:
-                soll = (z.meldung.get("prio") == "hoch", z.alarm_seit)
+                soll = (z.ist_einsatz(), z.meldung.get("prio") == "hoch", z.alarm_seit)
             if soll != laeuft:
                 try:
                     if soll is None:
                         ws.PlaySound(None, ws.SND_PURGE)
                     else:
-                        ws.PlaySound(self._dateien[soll[0]],
+                        ws.PlaySound(self._dateien[soll[:2]],
                                      ws.SND_FILENAME | ws.SND_ASYNC | ws.SND_LOOP | ws.SND_NODEFAULT)
                 except RuntimeError:
                     pass

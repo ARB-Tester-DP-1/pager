@@ -63,11 +63,18 @@ GPIO10 ──[100 Ω]── Piezo + ── Piezo − ── GND
 - Der Wandler braucht laut Datenblatt höchstens 5 mA, er darf deshalb direkt am GPIO hängen. Der 100-Ω-Widerstand begrenzt die Umladeströme der Piezoscheibe.
 - Am lautesten ist er nahe seiner Resonanz von ca. 4 kHz. Die 85 dB aus dem Datenblatt gelten für 10 cm Abstand und höhere Spannungen, an 3,3 V ist er leiser. Wird es zu leise, später auf zwei gegenphasig angesteuerte Pins umbauen (doppelte Spannung, ca. +6 dB).
 
-| Priorität | Ton |
+| Meldung | Tonfolge (7 Töne à 300 ms = 2,1 s) |
 |---|---|
-| hoch | Wechselton 4000/3200 Hz (je 150 ms) für 2 s, dann 1 s Pause |
-| normal | drei kurze Pieptöne alle 5 s |
+| Einsatz | aufsteigend 2100 → 2400 → 2700 Hz, zweimal, der letzte hohe Ton bleibt stehen |
+| Freitext | auf und ab 2100 → 2400 → 2700 → 2400 → 2100 → 2400 → 2700 Hz |
+
+| Priorität | Wiederholung |
+|---|---|
+| hoch | alle 3 s, bis quittiert (max. 60 s) |
+| normal | alle 10 s, bis quittiert (max. 60 s) |
 | lautlos | kein Ton, nur Vibration und LED; in der Kopfzeile steht ein `x` |
+
+Die Töne liegen bewusst unter der Resonanz: angenehmer als ein schriller 4-kHz-Piep, dafür etwas leiser. Ist der Pager in der Jacke zu leise, lassen sich die Töne in `toene.h` nach oben schieben (z. B. 2800/3200/3600 Hz).
 
 Die Tonmuster stehen in `firmware/include/toene.h`. Lautlos wird mit Taster 2 lang umgeschaltet und bleibt nach einem Neustart erhalten.
 

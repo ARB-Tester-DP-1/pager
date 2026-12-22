@@ -183,7 +183,7 @@ Das Fenster verhält sich wie die Firmware:
 |---|---|
 | Display | OLED weiß auf schwarz, Kopfzeile invertiert mit Uhrzeit, Datum, `x` (lautlos), `!` (hoch), `▲`/`▼` (Seiten); 7 Zeilen à 21 Zeichen |
 | Alarm | LED blinkt und das Gehäuse „vibriert“ 500 ms an / 500 ms aus, nach 60 s von selbst aus |
-| Ton | unter Windows Wechselton 4000/3200 Hz (hoch) bzw. 3 kurze Pieps alle 5 s (normal); sonst nur das Symbol ♪ |
+| Ton | unter Windows dieselben Tonfolgen wie die Firmware: Einsatz aufsteigend, Freitext auf und ab, „hoch“ alle 3 s, „normal“ alle 10 s; mit weichen Flanken (der echte Piezo klingt etwas härter); sonst nur das Symbol ♪ |
 | Taster 1 kurz | Alarm aus und quittieren (`"via": "sim"`) |
 | Taster 1 lang (1 s) | Display aus und wieder ein |
 | Taster 2 kurz | nächste Seite; schaltet ein ausgeschaltetes Display ein |

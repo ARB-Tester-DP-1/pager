@@ -112,7 +112,7 @@ stateDiagram-v2
 | `normal` | 500 ms an / 500 ms aus (geplant: 2 × kurz, einmalig) | bis zur Quittung, max. 60 s |
 | `hoch` | 500 ms an / 500 ms aus | bis zur Quittung, max. 60 s |
 
-Den Unterschied zwischen den Prioritäten macht heute der Piepser (Wechselton bzw. 3 kurze Töne, siehe `include/toene.h`).
+Den Unterschied macht heute der Piepser (siehe `include/toene.h`): Einsatzmeldungen spielen eine aufsteigende Tonfolge, Freitext eine auf und ab; Priorität „hoch“ wiederholt sie alle 3 s, „normal“ alle 10 s.
 
 **Verbindungsüberwachung:**
 - MQTT-Keep-Alive 300 s, angepasst an eDRX.

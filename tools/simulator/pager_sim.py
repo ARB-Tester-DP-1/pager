@@ -27,7 +27,7 @@ import time
 
 import paho.mqtt.client as mqtt
 
-FW = "sim-0.4.0"
+FW = "sim-0.5.0"
 DISPLAY_BREITE, DISPLAY_ZEILEN = 21, 8   # OLED 128×64, Textgröße 1
 TEXTZEILEN = DISPLAY_ZEILEN - 1          # Zeile 0 ist die Kopfzeile
 HOCH, RUNTER = "▲", "▼"
@@ -50,23 +50,26 @@ def display_zeilen(text: str) -> list[str]:
     return zeilen
 
 
-def ton_zu_zeit(hoch: bool, t_ms: int) -> int:
+# Wie firmware/include/toene.h (test_pager_sim.py vergleicht beide mit g++)
+TOENE_EINSATZ = (2100, 2400, 2700, 2100, 2400, 2700, 2700)    # aufsteigend, zweimal
+TOENE_FREITEXT = (2100, 2400, 2700, 2400, 2100, 2400, 2700)   # auf und ab
+TON_SCHRITT_MS = 300
+PERIODE_HOCH_MS, PERIODE_NORMAL_MS = 3000, 10000
+
+
+def ton_zu_zeit(einsatz: bool, hoch: bool, t_ms: int) -> int:
     """Wie tonZuZeit() in firmware/include/toene.h: Frequenz in Hz oder 0."""
-    if hoch:
-        p = t_ms % 3000
-        if p >= 2000:
-            return 0
-        return 4000 if (p // 150) % 2 == 0 else 3200
-    p = t_ms % 5000
-    if p >= 600:
+    i = (t_ms % (PERIODE_HOCH_MS if hoch else PERIODE_NORMAL_MS)) // TON_SCHRITT_MS
+    if i >= 7:
         return 0
-    return 4000 if (p // 100) % 2 == 0 else 0
+    return (TOENE_EINSATZ if einsatz else TOENE_FREITEXT)[i]
 
 
-def ton_text(hoch: bool, lautlos: bool = False) -> str:
+def ton_text(einsatz: bool, hoch: bool, lautlos: bool = False) -> str:
     if lautlos:
         return "🔇 lautlos (nur Vibration)"
-    return "🔊 Wechselton 4000/3200 Hz, 2 s an, 1 s Pause" if hoch else "🔔 3× kurzer Piep alle 5 s"
+    folge = "aufsteigend (Einsatz)" if einsatz else "auf und ab (Freitext)"
+    return f"🔊 Tonfolge {folge}, 2100–2700 Hz, alle {3 if hoch else 10} s"
 
 
 def kopf_aus(zeit_iso: str) -> str:
@@ -193,7 +196,7 @@ class Simulator:
         print("\n" + "=" * 48)
         print(f" 📳  {alarm}   [{n['msg_id']}]")
         print(display_kasten(n["text"], n.get("time", ""), n["prio"] == "hoch"))
-        print("   " + ton_text(n["prio"] == "hoch", self.args.lautlos))
+        print("   " + ton_text(isinstance(n.get("einsatz"), dict), n["prio"] == "hoch", self.args.lautlos))
         print("=" * 48)
         if self.args.keine_quittung:
             return
