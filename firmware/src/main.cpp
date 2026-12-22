@@ -27,7 +27,7 @@ int displayWeiterblaettern();
 void displayOn();
 void displayOff();
 void alarmInit(int pinMotor, int pinLed, int pinPiepser);
-void alarmStart(bool prioHoch);
+void alarmStart(bool prioHoch, bool istEinsatz);
 bool alarmLautlos();
 bool alarmLautlosUmschalten();
 void alarmPiep();
@@ -109,7 +109,8 @@ void beiNachricht(char* thema, byte* daten, unsigned int laenge) {
   displayOn();
   displayAn = true;
   displayMeldung(text, doc["time"] | "", strcmp(doc["prio"] | "normal", "hoch") == 0);
-  alarmStart(strcmp(doc["prio"] | "normal", "hoch") == 0);
+  // Einsatzmeldungen (mit Feld „einsatz“) haben eine eigene Tonfolge
+  alarmStart(strcmp(doc["prio"] | "normal", "hoch") == 0, doc["einsatz"].is<JsonObject>());
 }
 
 void sendeQuittung() {

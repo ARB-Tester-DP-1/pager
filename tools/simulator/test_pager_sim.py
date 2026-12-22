@@ -71,15 +71,45 @@ def test_display_kasten():
 
 
 # --------------------------------------------------------------------------- Piepser
-def test_tonmuster_hoch():
-    assert ps.ton_zu_zeit(True, 0) == 4000 and ps.ton_zu_zeit(True, 150) == 3200
-    assert ps.ton_zu_zeit(True, 2500) == 0 and ps.ton_zu_zeit(True, 3000) == 4000
+def test_tonfolge_einsatz_aufsteigend():
+    folge = [ps.ton_zu_zeit(True, True, i * 300 + 10) for i in range(8)]
+    assert folge == [2100, 2400, 2700, 2100, 2400, 2700, 2700, 0]
+    assert ps.ton_zu_zeit(True, True, 2900) == 0 and ps.ton_zu_zeit(True, True, 3000) == 2100   # alle 3 s
 
 
-def test_tonmuster_normal():
-    assert [ps.ton_zu_zeit(False, t) for t in (0, 100, 200, 300, 400, 500, 600)] == [4000, 0, 4000, 0, 4000, 0, 0]
-    assert ps.ton_zu_zeit(False, 5000) == 4000
+def test_tonfolge_freitext_auf_und_ab():
+    folge = [ps.ton_zu_zeit(False, True, i * 300 + 10) for i in range(7)]
+    assert folge == [2100, 2400, 2700, 2400, 2100, 2400, 2700]
+
+
+def test_prioritaet_normal_wiederholt_alle_10_s():
+    assert ps.ton_zu_zeit(True, False, 3000) == 0 and ps.ton_zu_zeit(True, False, 9999) == 0
+    assert ps.ton_zu_zeit(True, False, 10000) == 2100
+
+
+def test_firmware_und_simulator_klingen_gleich(tmp_path):
+    """Kompiliert tonZuZeit() aus firmware/include/toene.h mit g++ und vergleicht jede
+    Millisekunde der ersten 25 s mit ton_zu_zeit() des Simulators."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+    import pytest
+    if not shutil.which("g++"):
+        pytest.skip("g++ nicht installiert")
+    toene = Path(__file__).resolve().parents[2] / "firmware" / "include" / "toene.h"
+    prog = tmp_path / "t.cpp"
+    prog.write_text(f'''#include <cstdio>
+#include "{toene}"
+int main() {{
+  for (int e = 0; e < 2; e++) for (int h = 0; h < 2; h++)
+    for (unsigned long t = 0; t < 25000; t += 1) std::printf("%u\\n", tonZuZeit(e, h, t));
+}}''')
+    subprocess.run(["g++", "-std=gnu++11", "-o", str(tmp_path / "t"), str(prog)], check=True)
+    aus = subprocess.run([str(tmp_path / "t")], capture_output=True, text=True, check=True).stdout.split()
+    erwartet = [str(ps.ton_zu_zeit(bool(e), bool(h), t)) for e in (0, 1) for h in (0, 1) for t in range(25000)]
+    assert aus == erwartet
 
 
 def test_ton_text_lautlos():
-    assert "lautlos" in ps.ton_text(True, lautlos=True)
+    assert "lautlos" in ps.ton_text(True, True, lautlos=True)
+    assert "Einsatz" in ps.ton_text(True, True) and "Freitext" in ps.ton_text(False, False)
