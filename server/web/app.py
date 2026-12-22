@@ -11,6 +11,7 @@ Konfiguration über Umgebungsvariablen oder eine Datei .env im selben Ordner
 """
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import functools
 import getpass
@@ -128,6 +129,13 @@ def db_anlegen(pfad: str, geraete: list[str]) -> None:
         if "admin" not in spalten:
             con.execute("ALTER TABLE benutzer ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
             con.execute("UPDATE benutzer SET admin = 1")   # bisherige Benutzer behalten ihre Rechte
+        # Namen ohne Rücksicht auf Groß-/Kleinschreibung eindeutig (G5): der Fehlversuchszähler
+        # rechnet mit kleingeschriebenen Namen, „Anna“ dürfte sonst die Sperre von „anna“ lösen
+        try:
+            con.execute("CREATE UNIQUE INDEX IF NOT EXISTS benutzer_name_klein ON benutzer(lower(name))")
+        except sqlite3.IntegrityError:
+            print("WARNUNG: Benutzernamen unterscheiden sich nur in der Schreibweise. Bitte einen "
+                  "davon löschen, dann wird der Name eindeutig gemacht.", file=sys.stderr)
         for gid in geraete:
             con.execute("INSERT OR IGNORE INTO geraete(id) VALUES (?)", (gid,))
 
@@ -277,6 +285,8 @@ def benutzer_anlegen(pfad: str, name: str, passwort: str, admin: bool = False) -
     passwort_pruefen(passwort)
     db_anlegen(pfad, [])
     with db_verbinden(pfad) as con:
+        if con.execute("SELECT 1 FROM benutzer WHERE lower(name) = lower(?)", (name,)).fetchone():
+            raise ValueError(f"Den Namen {name} gibt es schon (Groß-/Kleinschreibung zählt nicht)")
         erster = con.execute("SELECT COUNT(*) FROM benutzer WHERE admin = 1").fetchone()[0] == 0
         con.execute("INSERT INTO benutzer(name, pw_hash, admin) VALUES (?, ?, ?)",
                     (name, generate_password_hash(passwort), 1 if (admin or erster) else 0))
@@ -400,6 +410,7 @@ def alter_text(minuten: float | None) -> str:
 
 
 # --------------------------------------------------------------------------- MQTT
+MAX_WARTESCHLANGE = 1000    # so viele Schreibaufträge dürfen auf die Datenbank warten
 MAX_WIEDERHOLUNGEN = 20     # bei gesperrter Datenbank: 0,2 s, 0,4 s, … bis 30 s, zusammen gut 8 min
 
 
@@ -440,6 +451,9 @@ class MqttBruecke:
         self._frueh: dict[int, float] = {}     # PUBACKs, die vor dem Eintrag in _mids ankamen
         self._lock = threading.Lock()          # nur für _mids/_frueh, NIE während client.publish()
         self._erstes_verbinden = True
+        self._ws: collections.deque = collections.deque()   # wartende Schreibaufträge
+        self._ws_lock = threading.Lock()
+        self._arbeiter: threading.Thread | None = None
         self._bis_rowid = letzte_rowid(db_pfad)          # nur Meldungen von vor dem Start nachsenden
 
     def start(self) -> None:
@@ -492,25 +506,67 @@ class MqttBruecke:
     def _on_message(self, client, userdata, msg):
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
-        self._eingang_speichern(msg.topic, bytes(msg.payload), bool(msg.retain))
+        # Empfangszeit jetzt festhalten: eine Wiederholung später speichert sonst eine falsche Zeit
+        self._schreiben(("eingang", msg.topic, bytes(msg.payload), bool(msg.retain), jetzt()))
 
-    def _eingang_speichern(self, topic: str, payload: bytes, retained: bool, versuch: int = 0) -> None:
+    # ---------------- Schreiben in die Datenbank, der Reihe nach
+    # Normalfall: sofort schreiben. Ist die Datenbank gesperrt, kommt der Auftrag in EINE begrenzte
+    # Warteschlange, die EIN Arbeiter-Thread der Reihe nach abarbeitet. Solange dort etwas wartet,
+    # stellen sich neue Aufträge hinten an: so überschreibt nie ein alter Status einen neueren.
+    def _schreiben(self, auftrag: tuple) -> None:
+        with self._ws_lock:
+            if self._ws:
+                self._einreihen(auftrag)
+                return
         try:
-            verarbeite_eingang(self.db_pfad, topic, payload, retained=retained)
+            self._ausfuehren(auftrag)
         except sqlite3.OperationalError:
-            # Datenbank gesperrt o. Ä.: Die Daten sind gültig, paho bestätigt sie aber gleich beim
-            # Broker, der sie dann löscht. Also selbst wiederholen, statt sie zu verlieren.
-            print(f"{topic}: Datenbank nicht verfügbar (Versuch {versuch + 1})", file=sys.stderr)
-            if versuch < MAX_WIEDERHOLUNGEN:
-                t = threading.Timer(_wartezeit(versuch), self._eingang_speichern,
-                                    (topic, payload, retained, versuch + 1))
-                t.daemon = True
-                t.start()
+            print(f"Datenbank nicht verfügbar, {auftrag[0]} wird wiederholt", file=sys.stderr)
+            with self._ws_lock:
+                self._einreihen(auftrag)
+
+    def _einreihen(self, auftrag: tuple) -> None:            # nur mit self._ws_lock aufrufen
+        if len(self._ws) >= MAX_WARTESCHLANGE:
+            print(f"Warteschlange voll, {auftrag[:2]} verworfen", file=sys.stderr)
+            return
+        self._ws.append([auftrag, 0])
+        if self._arbeiter is None:
+            self._arbeiter = threading.Thread(target=self._abarbeiten, name="db-schreiber", daemon=True)
+            self._arbeiter.start()
+
+    def _ausfuehren(self, auftrag: tuple) -> None:
+        """Wirft sqlite3.OperationalError zum Wiederholen; andere Fehler (kaputte Daten) werden
+        protokolliert und verworfen, damit sie den MQTT-Thread nie beenden."""
+        try:
+            if auftrag[0] == "eingang":
+                _, topic, payload, retained, empfangen = auftrag
+                verarbeite_eingang(self.db_pfad, topic, payload, retained=retained, zeit=empfangen)
+            else:
+                zustellung_bestaetigt(self.db_pfad, auftrag[1])
+        except sqlite3.OperationalError:
+            raise
         except Exception:                                       # noqa: BLE001
-            # Nie den paho-Thread beenden. Kaputte Daten werden protokolliert und verworfen;
-            # sonst stellt der Broker eine kaputte Quittung nach jedem Neustart erneut zu.
-            print(f"Fehler beim Verarbeiten von {topic!r}:", file=sys.stderr)
+            print(f"Fehler beim Verarbeiten von {auftrag[:2]!r}:", file=sys.stderr)
             traceback.print_exc()
+
+    def _abarbeiten(self) -> None:
+        while True:
+            with self._ws_lock:
+                if not self._ws:
+                    self._arbeiter = None
+                    return
+                eintrag = self._ws[0]
+            try:
+                self._ausfuehren(eintrag[0])
+            except sqlite3.OperationalError:
+                eintrag[1] += 1
+                if eintrag[1] > MAX_WIEDERHOLUNGEN:
+                    print(f"{eintrag[0][:2]!r} nach {MAX_WIEDERHOLUNGEN} Versuchen aufgegeben", file=sys.stderr)
+                else:
+                    time.sleep(_wartezeit(eintrag[1] - 1))
+                    continue
+            with self._ws_lock:
+                self._ws.popleft()
 
     def _on_publish(self, client, userdata, mid, reason_code=None, properties=None):
         # Läuft im paho-Thread, während paho seine eigene Sperre (_out_message_mutex) hält.
@@ -522,18 +578,10 @@ class MqttBruecke:
         if msg_id:
             self._bestaetigen(msg_id)
 
-    def _bestaetigen(self, msg_id: str, versuch: int = 0) -> None:
-        """PUBACK speichern; schlägt das fehl (z. B. Datenbank gesperrt), später wiederholen,
+    def _bestaetigen(self, msg_id: str) -> None:
+        """PUBACK speichern; bei gesperrter Datenbank über die Warteschlange wiederholen,
         sonst bliebe die Meldung für immer auf „wartet“."""
-        try:
-            zustellung_bestaetigt(self.db_pfad, msg_id)
-        except Exception:                                       # noqa: BLE001
-            print(f"Bestätigung für {msg_id} nicht gespeichert (Versuch {versuch + 1}):", file=sys.stderr)
-            traceback.print_exc()
-            if versuch < MAX_WIEDERHOLUNGEN:
-                t = threading.Timer(_wartezeit(versuch), self._bestaetigen, (msg_id, versuch + 1))
-                t.daemon = True
-                t.start()
+        self._schreiben(("bestaetigt", msg_id))
 
     def publish(self, topic: str, payload: str, qos: int = 1, msg_id: str | None = None,
                 warten_s: float = 1.0) -> str:
@@ -588,7 +636,8 @@ def _status_bereinigen(daten: dict) -> dict:
     return sauber
 
 
-def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool = False) -> None:
+def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool = False,
+                       zeit: str | None = None) -> None:
     """Quittung oder Status eines Pagers in die Datenbank schreiben."""
     teile = topic.split("/")
     if len(teile) != 3 or teile[0] != "pager":
@@ -613,8 +662,9 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool 
             return
         via = daten.get("via")
         via = via if isinstance(via, str) and KURZTEXT.fullmatch(via) else "?"
-        zeit = daten.get("acked_at")
-        zeit = zeit if isinstance(zeit, str) and KURZTEXT.fullmatch(zeit) else jetzt()
+        empfangen = zeit or jetzt()
+        quittiert = daten.get("acked_at")
+        quittiert = quittiert if isinstance(quittiert, str) and KURZTEXT.fullmatch(quittiert) else empfangen
     else:
         daten = _status_bereinigen(daten)
     with db_verbinden(db_pfad) as con:
@@ -623,13 +673,13 @@ def verarbeite_eingang(db_pfad: str, topic: str, payload: bytes, retained: bool 
             con.execute(
                 "UPDATE nachrichten SET quittiert = ?, via = ? "
                 "WHERE msg_id = ? AND geraet = ? AND quittiert IS NULL",
-                (zeit, via, msg_id, geraet))
+                (quittiert, via, msg_id, geraet))
         elif art == "status" and retained:
             # gespeicherter Status: Werte übernehmen, „zuletzt gesehen“ aber nicht verändern
             con.execute("UPDATE geraete SET status_json = ? WHERE id = ?", (json.dumps(daten), geraet))
         elif art == "status":
             con.execute("UPDATE geraete SET status_json = ?, zuletzt = ? WHERE id = ?",
-                        (json.dumps(daten), jetzt(), geraet))
+                        (json.dumps(daten), zeit or jetzt(), geraet))
 
 
 def broker_bereit(bruecke) -> bool:
@@ -1004,13 +1054,20 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         else:
             try:
                 passwort_pruefen(neu)
-                con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ?",
-                            (generate_password_hash(neu), session["benutzer"]))
-                # alle anderen Sitzungen dieses Benutzers beenden, die eigene bleibt
-                con.execute("DELETE FROM sitzungen WHERE name = ? AND token <> ?",
-                            (session["benutzer"], session.get("sid", "")))
+                # nur ändern, wenn das Passwort seit der Prüfung gleich geblieben ist (G6): sonst
+                # überschriebe ein zweiter, gleichzeitiger Wechsel mit dem alten Passwort den ersten
+                geaendert = con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = ? AND pw_hash = ?",
+                                        (generate_password_hash(neu), session["benutzer"],
+                                         zeile["pw_hash"])).rowcount
+                if geaendert:
+                    # alle anderen Sitzungen dieses Benutzers beenden, die eigene bleibt
+                    con.execute("DELETE FROM sitzungen WHERE name = ? AND token <> ?",
+                                (session["benutzer"], session.get("sid", "")))
                 con.commit()
-                flash("Passwort geändert", "ok")
+                if geaendert:
+                    flash("Passwort geändert", "ok")
+                else:
+                    flash("Das Passwort wurde inzwischen anderswo geändert. Bitte neu anmelden.", "fehler")
             except ValueError as e:
                 flash(str(e), "fehler")
         return redirect(url_for("benutzer"))

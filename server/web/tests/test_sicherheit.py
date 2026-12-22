@@ -274,3 +274,70 @@ def test_g2_zeitabgleich_wartet_nicht_ewig():
     assert "Requires=time-sync.target" not in unit and "Wants=" in unit and "time-sync.target" in unit
     abschnitt = text[text.index("/etc/systemd/system/pager-web.service"):][:3000]
     assert "systemctl edit systemd-time-wait-sync" in abschnitt and "TimeoutStartSec=120" in abschnitt
+
+
+# --------------------------------------------------------------------------- G7: Testlücken
+def _pw_aendern(c, alt, neu="ganz-neues-passwort"):
+    return c.post("/benutzer/passwort", data={"alt": alt, "neu": neu, "neu2": neu,
+                                              "csrf": csrf(c, "/benutzer")}).status_code
+
+
+def test_g7_passwort_aendern_und_login_teilen_den_zaehler(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    for _ in range(pager_app.MAX_FEHLVERSUCHE):
+        _pw_aendern(c, "falsch")
+    neu = app.test_client()                          # gleicher Name, gleiche Adresse
+    r = neu.post("/login", data={"name": "anna", "passwort": PW, "csrf": csrf(neu)})
+    assert r.status_code == 429
+
+
+def test_g7_erfolg_beim_passwort_aendern_setzt_zaehler_zurueck(umgebung):
+    app, _ = umgebung
+    c = app.test_client()
+    anmelden(c)
+    for _ in range(pager_app.MAX_FEHLVERSUCHE - 1):
+        assert _pw_aendern(c, "falsch") != 429
+    assert _pw_aendern(c, PW, "zweites-passwort-1") == 302
+    codes = [_pw_aendern(c, "falsch") for _ in range(pager_app.MAX_FEHLVERSUCHE - 1)]
+    assert 429 not in codes, codes
+
+
+def test_g7_ersatz_hash_ist_ein_echter_hash():
+    """Gleiches Verfahren und gleiche Parameter wie ein echter Hash, sonst ist die Prüfung bei
+    unbekannten Namen schneller und verrät sie wieder (F7)."""
+    ersatz, echt = pager_app.ersatz_hash(), pager_app.generate_password_hash("irgendwas")
+    assert ersatz.split("$")[0] == echt.split("$")[0]
+    assert len(ersatz) == len(echt) and not pager_app.check_password_hash(ersatz, "irgendwas")
+
+
+# --------------------------------------------------------------------------- G5, G6
+def test_g5_name_nur_einmal_egal_welche_schreibweise(umgebung):
+    _, db = umgebung
+    with pytest.raises((ValueError, pager_app.sqlite3.IntegrityError)):
+        pager_app.benutzer_anlegen(db, "Anna", PW)
+    with pager_app.db_verbinden(db) as con:
+        assert con.execute("SELECT COUNT(*) FROM benutzer WHERE lower(name) = 'anna'").fetchone()[0] == 1
+
+
+def test_g6_nur_der_erste_passwortwechsel_gilt(umgebung, monkeypatch):
+    """Zwei Wechsel gleichzeitig (Zeitfenster künstlich): Der Besitzer ändert das Passwort,
+    während ein zweiter Wechsel mit dem alten Passwort schon geprüft ist. Der zweite darf
+    das neue Passwort nicht überschreiben."""
+    app, db = umgebung
+    c = app.test_client()
+    anmelden(c)
+    echt = pager_app.check_password_hash
+    besitzer_hash = pager_app.generate_password_hash("passwort-des-besitzers")
+
+    def pruefen_dann_besitzer_wechselt(h, pw):
+        ok = echt(h, pw)
+        with pager_app.db_verbinden(db) as con:
+            con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = 'anna'", (besitzer_hash,))
+        return ok
+    monkeypatch.setattr(pager_app, "check_password_hash", pruefen_dann_besitzer_wechselt)
+    _pw_aendern(c, PW, "passwort-des-angreifers")
+    monkeypatch.setattr(pager_app, "check_password_hash", echt)
+    with pager_app.db_verbinden(db) as con:
+        assert con.execute("SELECT pw_hash FROM benutzer WHERE name = 'anna'").fetchone()[0] == besitzer_hash
