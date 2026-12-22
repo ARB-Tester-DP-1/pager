@@ -341,3 +341,82 @@ def test_g6_nur_der_erste_passwortwechsel_gilt(umgebung, monkeypatch):
     monkeypatch.setattr(pager_app, "check_password_hash", echt)
     with pager_app.db_verbinden(db) as con:
         assert con.execute("SELECT pw_hash FROM benutzer WHERE name = 'anna'").fetchone()[0] == besitzer_hash
+
+
+# --------------------------------------------------------------------------- H3, H4, H5
+def _versuch(app, name, pw="falsch"):
+    c = app.test_client()
+    return c.post("/login", data={"name": name, "passwort": pw, "csrf": csrf(c)}).status_code
+
+
+def test_h3_wer_sich_vertippt_sperrt_andere_nicht_aus(umgebung):
+    app, db = umgebung
+    pager_app.benutzer_anlegen(db, "bernd", PW)
+    for _ in range(pager_app.MAX_FEHL_ADRESSE):
+        _versuch(app, "anna")                    # ab dem 6. schon von der Namenssperre abgewiesen
+    assert _versuch(app, "bernd", PW) == 302
+
+
+def test_h4_name_stern_ist_nicht_der_adresszaehler(umgebung):
+    app, db = umgebung
+    pager_app.benutzer_anlegen(db, "bernd", PW)
+    for _ in range(pager_app.MAX_FEHLVERSUCHE):
+        _versuch(app, "*")
+    for i in range(pager_app.MAX_FEHL_ADRESSE - pager_app.MAX_FEHLVERSUCHE - 1):
+        _versuch(app, f"name{i}")
+    assert _versuch(app, "bernd", PW) == 302         # 19 Fehlversuche, der 20. Platz ist frei
+
+
+def test_h5_erfolg_nimmt_nur_den_eigenen_versuch_zurueck(umgebung):
+    app, _ = umgebung
+    for i in range(pager_app.MAX_FEHL_ADRESSE - 1):
+        _versuch(app, f"name{i}")
+    assert _versuch(app, "anna", PW) == 302
+    assert _versuch(app, "nochwer") == 200
+    assert _versuch(app, "undnochwer") == 429
+
+
+def test_h5_start_mit_altdaten_anna_und_Anna(tmp_path):
+    db = str(tmp_path / "alt.db")
+    pager_app.db_anlegen(db, [])
+    with pager_app.db_verbinden(db) as con:         # alte Datenbank: ohne Index, beide Schreibweisen
+        con.execute("DROP INDEX benutzer_name_klein")
+        for name in ("anna", "Anna"):
+            con.execute("INSERT INTO benutzer(name, pw_hash, admin) VALUES (?, ?, 1)",
+                        (name, pager_app.generate_password_hash(PW)))
+    pager_app.db_anlegen(db, ["p01"])               # darf nicht abstürzen
+    app = pager_app.create_app({"DB": db, "TESTING": True, "SECRET_KEY": "x" * 32}, mqtt=FakeMqtt())
+    for name in ("anna", "Anna"):
+        assert _versuch(app, name, PW) == 302
+
+
+def test_h5_index_verhindert_doppelte_schreibweise_auch_per_sql(umgebung):
+    _, db = umgebung
+    with pytest.raises(pager_app.sqlite3.IntegrityError):
+        with pager_app.db_verbinden(db) as con:
+            con.execute("INSERT INTO benutzer(name, pw_hash) VALUES ('Anna', 'x')")
+
+
+def test_h5_verlierer_beim_passwortwechsel_beendet_keine_sitzungen(umgebung, monkeypatch):
+    app, db = umgebung
+    verlierer = app.test_client()
+    anmelden(verlierer)
+    tok = csrf(verlierer, "/benutzer")
+    gewinner = app.test_client()
+    anmelden(gewinner)
+    with pager_app.db_verbinden(db) as con:
+        sitzung_gewinner = con.execute("SELECT token FROM sitzungen ORDER BY erstellt DESC").fetchone()[0]
+    echt = pager_app.check_password_hash
+
+    def gewinner_ist_schneller(h, pw):
+        ok = echt(h, pw)
+        with pager_app.db_verbinden(db) as con:        # wie ein echter Wechsel des Gewinners
+            con.execute("UPDATE benutzer SET pw_hash = ? WHERE name = 'anna'",
+                        (pager_app.generate_password_hash("passwort-des-gewinners"),))
+            con.execute("DELETE FROM sitzungen WHERE name = 'anna' AND token <> ?", (sitzung_gewinner,))
+        return ok
+    monkeypatch.setattr(pager_app, "check_password_hash", gewinner_ist_schneller)
+    verlierer.post("/benutzer/passwort", data={"alt": PW, "neu": "passwort-des-verlierers",
+                                               "neu2": "passwort-des-verlierers", "csrf": tok})
+    monkeypatch.setattr(pager_app, "check_password_hash", echt)
+    assert gewinner.get("/").status_code == 200, "Sitzung des Gewinners beendet"

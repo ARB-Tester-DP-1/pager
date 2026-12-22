@@ -218,6 +218,12 @@ def nutzlast(msg_id: str, zeit: str, prio: str, text: str, einsatz: dict | None)
     return json.dumps(daten, ensure_ascii=False)
 
 
+# Zeitabgleich vor dem Nachsenden (H2): Der Pi hat keine Uhrenbatterie. Ohne Abgleich kann ein
+# Stunden alter Alarm „frisch“ aussehen. systemd-timesyncd legt die Datei an, sobald die Uhr
+# gestellt ist. Gibt es den Ordner nicht (kein timesyncd, z. B. Windows), entfällt die Prüfung;
+# PAGER_ZEITABGLEICH=aus schaltet sie ab.
+ZEITABGLEICH_ORDNER = Path("/run/systemd/timesync")
+ZEITABGLEICH_WARTEN_S = 120
 ZUKUNFT_TOLERANZ_S = 120  # so weit darf eine Meldung „in der Zukunft“ liegen (Uhr leicht verstellt)
 NACHSENDEN_MAX_S = 600   # „wartet“-Meldungen nach einem Neustart nur so lange erneut senden
 
@@ -418,6 +424,20 @@ def _wartezeit(versuch: int) -> float:
     return min(2 ** versuch * 0.2, 30)
 
 
+def uhr_abgeglichen(warten_s: float | None = None) -> bool:
+    """True, wenn die Uhr abgeglichen ist oder sich das nicht prüfen lässt. Wartet bis zu
+    warten_s Sekunden auf den Abgleich (nur beim ersten Aufruf, danach ist das Ergebnis fest)."""
+    if os.getenv("PAGER_ZEITABGLEICH", "auto").lower() == "aus" or not ZEITABGLEICH_ORDNER.is_dir():
+        return True
+    frist = time.monotonic() + (ZEITABGLEICH_WARTEN_S if warten_s is None else warten_s)
+    while True:
+        if (ZEITABGLEICH_ORDNER / "synchronized").exists():
+            return True
+        if time.monotonic() >= frist:
+            return False
+        time.sleep(min(1.0, max(0.05, frist - time.monotonic())))
+
+
 class MqttBruecke:
     """Verbindet die Website mit dem Broker.
 
@@ -430,9 +450,14 @@ class MqttBruecke:
 
         self.db_pfad = db_pfad
         self.verbunden = threading.Event()
+        self.abonniert = threading.Event()   # Broker hat das Abo bestätigt (SUBACK)
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
                                   client_id=os.getenv("MQTT_CLIENT_ID", "web"),
-                                  clean_session=False)
+                                  clean_session=False,
+                                  # Eingehende Quittungen erst bestätigen, wenn sie gespeichert sind
+                                  # (H1): sonst löscht der Broker sie, während sie nur im Speicher
+                                  # warten, und ein Neustart verliert sie
+                                  manual_ack=True)
         user = os.getenv("MQTT_USER")
         if user:
             self.client.username_pw_set(user, os.getenv("MQTT_PASSWORD", ""))
@@ -442,6 +467,7 @@ class MqttBruecke:
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = lambda *a: self.verbunden.clear()
         self.client.on_message = self._on_message
+        self.client.on_subscribe = lambda *a: self.abonniert.set()
         self.client.on_publish = self._on_publish
         # Zweite Sicherung: eine Ausnahme in einem Rückruf beendet sonst den paho-Thread,
         # „verbunden“ bliebe gesetzt und neue Meldungen hingen für immer auf „wartet“.
@@ -470,6 +496,7 @@ class MqttBruecke:
         if reason_code.is_failure:
             print("MQTT abgelehnt:", reason_code, file=sys.stderr)
             return
+        self.abonniert.clear()
         client.subscribe([("pager/+/ack", 1), ("pager/+/status", 0)])
         self.verbunden.set()
         if self._erstes_verbinden:
@@ -491,6 +518,12 @@ class MqttBruecke:
         else:
             print("Nachsenden aufgegeben: Datenbank dauerhaft gesperrt", file=sys.stderr)
             return
+        if auswahl and not uhr_abgeglichen():                 # einmal prüfen, bis 2 min warten
+            # Alter unbekannt: lieber nicht senden als einen alten Alarm als neu ausgeben
+            print("Uhr nicht abgeglichen: wartende Meldungen werden nicht nachgesendet", file=sys.stderr)
+            for z in auswahl:
+                zustand_setzen(self.db_pfad, z["msg_id"], "fehler")
+            return
         for z in auswahl:
             einsatz = json.loads(z["einsatz_json"]) if z["einsatz_json"] else None
             print(f"Sende {z['msg_id']} nach Neustart erneut", file=sys.stderr)
@@ -507,7 +540,8 @@ class MqttBruecke:
         # retain: der Broker liefert den zuletzt gespeicherten Status beim Abonnieren erneut;
         # das ist keine neue Meldung des Pagers
         # Empfangszeit jetzt festhalten: eine Wiederholung später speichert sonst eine falsche Zeit
-        self._schreiben(("eingang", msg.topic, bytes(msg.payload), bool(msg.retain), jetzt()))
+        self._schreiben(("eingang", msg.topic, bytes(msg.payload), bool(msg.retain), jetzt(),
+                         getattr(msg, "mid", 0), getattr(msg, "qos", 0)))
 
     # ---------------- Schreiben in die Datenbank, der Reihe nach
     # Normalfall: sofort schreiben. Ist die Datenbank gesperrt, kommt der Auftrag in EINE begrenzte
@@ -525,10 +559,27 @@ class MqttBruecke:
             with self._ws_lock:
                 self._einreihen(auftrag)
 
+    @staticmethod
+    def _ist_status(auftrag: tuple) -> bool:
+        return auftrag[0] == "eingang" and auftrag[1].endswith("/status")
+
     def _einreihen(self, auftrag: tuple) -> None:            # nur mit self._ws_lock aufrufen
+        # Je Pager zählt nur der neueste Status: einen wartenden älteren ersetzen (nicht den
+        # vordersten, an dem der Arbeiter gerade sein kann)
+        if self._ist_status(auftrag):
+            for eintrag in list(self._ws)[1:]:
+                if self._ist_status(eintrag[0]) and eintrag[0][1] == auftrag[1]:
+                    eintrag[0], eintrag[1] = auftrag, 0
+                    return
         if len(self._ws) >= MAX_WARTESCHLANGE:
-            print(f"Warteschlange voll, {auftrag[:2]} verworfen", file=sys.stderr)
-            return
+            # Platz schaffen: lieber einen alten Status opfern als eine Quittung
+            alt = next((e for e in list(self._ws)[1:] if self._ist_status(e[0])), None)
+            if alt is not None and not self._ist_status(auftrag):
+                self._ws.remove(alt)
+            else:
+                # nicht bestätigt: eine Quittung liefert der Broker beim nächsten Verbinden erneut
+                print(f"Warteschlange voll, {auftrag[:2]} zurückgestellt", file=sys.stderr)
+                return
         self._ws.append([auftrag, 0])
         if self._arbeiter is None:
             self._arbeiter = threading.Thread(target=self._abarbeiten, name="db-schreiber", daemon=True)
@@ -539,14 +590,26 @@ class MqttBruecke:
         protokolliert und verworfen, damit sie den MQTT-Thread nie beenden."""
         try:
             if auftrag[0] == "eingang":
-                _, topic, payload, retained, empfangen = auftrag
+                _, topic, payload, retained, empfangen, _mid, _qos = auftrag
                 verarbeite_eingang(self.db_pfad, topic, payload, retained=retained, zeit=empfangen)
             else:
                 zustellung_bestaetigt(self.db_pfad, auftrag[1])
         except sqlite3.OperationalError:
             raise
         except Exception:                                       # noqa: BLE001
+            # kaputte Daten: verwerfen UND beim Broker bestätigen, sonst kämen sie immer wieder
             print(f"Fehler beim Verarbeiten von {auftrag[:2]!r}:", file=sys.stderr)
+            traceback.print_exc()
+        self._broker_bestaetigen(auftrag)
+
+    def _broker_bestaetigen(self, auftrag: tuple) -> None:
+        """PUBACK für eine eingegangene QoS-1-Nachricht, erst nachdem sie gespeichert (oder als
+        kaputt verworfen) ist. Thread-sicher: paho reiht das Paket unter eigener Sperre ein."""
+        if auftrag[0] != "eingang" or not auftrag[6]:
+            return
+        try:
+            self.client.ack(auftrag[5], auftrag[6])
+        except Exception:                                       # noqa: BLE001
             traceback.print_exc()
 
     def _abarbeiten(self) -> None:
@@ -814,8 +877,15 @@ def create_app(test_config: dict | None = None, mqtt=None) -> Flask:
         if request.method == "POST":
             name = request.form.get("name", "")[:64]          # lange Namen nicht im Speicher halten
             schluessel = (request.remote_addr or "?", name.lower())
-            adresse = (request.remote_addr or "?", "*")     # alle Namen dieser Adresse zusammen
-            if not versuch_anmelden(adresse, MAX_FEHL_ADRESSE) or not versuch_anmelden(schluessel):
+            # alle Namen dieser Adresse zusammen; None kann kein Name sein (H4)
+            adresse = (request.remote_addr or "?", None)
+            if not versuch_anmelden(adresse, MAX_FEHL_ADRESSE):
+                flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
+                return render_template("login.html"), 429
+            if not versuch_anmelden(schluessel):
+                # schon von der Namenssperre abgewiesen: zählt nicht für die Adresse (H3), sonst
+                # sperrt einer, der sich oft vertippt, alle anderen an derselben Adresse aus
+                versuch_zuruecknehmen(adresse)
                 flash("Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.", "fehler")
                 return render_template("login.html"), 429
             zeile = db().execute("SELECT * FROM benutzer WHERE name = ?", (name,)).fetchone() \
